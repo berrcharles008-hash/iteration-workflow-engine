@@ -156,13 +156,18 @@
 
 > 在 step-2-6（共享语言建立）之后、step-3-output（生成 01-需求记录.md）之前执行；`mandatory` 取值以 `complexity-scoring.md` §二为准（🟢=`false`、🟡/🔴=`true`）。
 
-**目的**：需求定稿时给出工作量区间，供 03 复估收窄 + 看板偏差对账（口径 = Agent 净工时，含等待 ⇒ 解释为「日历跨度上界」）。
+**目的**：需求定稿时给出工作量区间，供 03 复估收窄 + 看板偏差对账（口径 = Agent 净工时 = Σ 单轮 elapsedMs，**不含**会话等待/挂起，与看板「实际」同口径；墙钟含等待仅作参考列，不参与偏差）。
 
 **执行流程**：
 1. **打类型标签**：按 04 任务清单的文件分布占比最大者取 4 类之一 —— `page`（页面）/ `backend`（后端接口流程）/ `engine`（引擎工具门禁）/ `defect`（缺陷修复）；
 2. **查基线**：读 `runtime/metrics/estimate-baseline.json` 取本类型分位（`p25`/`median`/`p75`）；样本 < `sample_gate`(5) ⇒ 回退 `global` 并在 `estimate_basis` 标注「回退全局」；
 3. **写 5 字段（stage="01"）**：`estimate_net_h` = 类型 `median`；`estimate_lo` = `p25`；`estimate_hi` = `p75`；`estimate_stage` = `"01"`；`estimate_basis` = `"{类型}:{规模档}"`（规模档人工登记，本期不做自动抽取）；
 4. 初估值记入 `01-需求记录.md`；03 覆盖写后**不回改** 01 记录。
+
+**锚点登记（H3，2026-11-25 起强制）**：读 `estimate-baseline.json` 的 `types[{类型}]` 与近 5 个同类迭代
+`iterations[].net_h`，在 `01-需求记录.md` 写一行「预估锚点：同类历史实际中位 X h（n=N，P25/P75 = a/b）」；
+本次估值偏离该中位 >50% 时须在同一行写明理由（如「含跨仓回流」「首做无先例」）。
+无锚点且无数值的 01 记录视为 step-2-7 未完成。
 
 **写入通道**（`state-apply.py patch` 只覆盖**已存在**顶层键 ⇒ 新增键无命令通道）：
 1. **首写**：用文件工具改 **canonical** state（`.claude/skills/iteration-workflow/runtime/{迭代ID}.state.yaml`）插入上述 5 键；

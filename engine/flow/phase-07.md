@@ -154,7 +154,9 @@ lines[end:end] = out          # ★ 块末追加（唯一正确形态）
 > `mandatory` 取值以 `complexity-scoring.md` §二为准（🟢=`false` 跳过、🟡/🔴=`true`）。
 
 **取值来源（★ 不依赖 state 字段）**：看板（`docs/iterations/BOARD.md` / `board.html`）或 `phase-aggregates.csv` 的「预估 / 实际 / 偏差」三列；
-- 实际 = 该迭代窗口行的 `Σ sumElapsedMs`（净工时口径，含等待 ⇒ 日历跨度上界）；
+- 实际 = 该迭代窗口行的 `Σ sumElapsedMs`（净工时口径 = Σ 单轮耗时，**不含**会话等待/挂起，与预估/偏差同口径）；
+- 参考 = 同行 `unionElapsedMs`（区间并集去重 = 日历占用，date 级窗为 `—`）与 `wall-clock`（阶段窗端点差，**含**等待）；
+  两者**不参与**偏差计算；
 - 偏差 = `(实际 − 预估) / 预估 × 100`（看板渲染时现算，不落 state）。
 
 **判定与回写**：

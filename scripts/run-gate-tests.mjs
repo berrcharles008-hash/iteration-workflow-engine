@@ -212,11 +212,16 @@ const TESTS = [
     tool: 'write_to_file', file: `${F.biz}/test.js`,
     expectExit: 0, expectBlock: false
   },
-  // S7: 写 runtime/ → 常放行
+  // S7: 写 runtime/ → 常放行（ALWAYS_ALLOW 段）
+  //   ★ 2026-11-25（迭代 2026-11-25-001 · 05 期实测修正）：原路径写裸 `runtime/test_file`
+  //     ⇒ 只在「沙箱布局」（PROJECT_DIR==SANDBOX 且 RUNTIME_REL=='runtime'）成立；
+  //        项目根模式（`--project-root`，口径三要素要求）下解析成 <proj>/runtime/test_file，
+  //        不含 `/skills/iteration-workflow/runtime/` 段也不以 RUNTIME_REL 开头 ⇒ exit 2 假红。
+  //     改与 FIX-26 命令通道用例同形态：用部署布局绝对路径 RT_ABS（ALWAYS_ALLOW 段按其匹配）。
   {
     id: 'S7', name: '写 runtime/ → 常放行',
     phase: '', active: false,
-    tool: 'write_to_file', file: 'runtime/test_file',
+    tool: 'write_to_file', file: `${RT_ABS}/test_file`,
     expectExit: 0, expectBlock: false
   },
   // S8: 01-03阶段写 Skill 自身文件 → 放行

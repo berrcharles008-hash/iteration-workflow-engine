@@ -33,7 +33,7 @@
 | 复杂度 | {🟢/🟡/🔴} |
 | 开始日期 | {日期} |
 | 完成日期 | {日期} |
-| 实际耗时 | {估算} |
+| 实际耗时 | 净工时 {X}h（Σ 单轮 elapsedMs，不含等待）｜参考墙钟 {Y}h（含等待） |
 | 阶段耗时明细 | 见 `docs/iterations/{ITERATION_ID}/阶段消耗.md`（机器自动生成，勿手改；双口径逐阶段表，数据源 `runtime/metrics/phase-aggregates.csv`） |
 
 ## 二、本次迭代总结

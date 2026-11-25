@@ -370,6 +370,8 @@ Step 1.6 L1 自动生成时：
 1. **取收窄输入**（均取自 03 方案）：用例数 / 新增接口数 / 变更文件数；
 2. **收窄区间**：在 01 类型基线分位基础上按规模档收缩 —— `estimate_lo` 抬升、`estimate_hi` 下降、`estimate_net_h` 落于新区间中点；类型样本仍 <5 ⇒ 继续回退 `global`（`estimate_basis` 标「回退全局」）；
 3. **覆盖写 5 键**：`estimate_net_h` / `estimate_lo` / `estimate_hi` / `estimate_stage` = `"03"` / `estimate_basis`（含收窄依据）；01 原值仅存于 01/03 文档备查。
+4. **上调须举依据（H3，2026-11-25 起强制）**：`estimate_basis` 与 03 方案须写「同类历史实际中位 X h（n=N）」锚点；
+   改值必须能归因（新增范围 / 文件数 / 接口数 / 缺陷返工），**无依据不得上调**，下调同写依据。
 
 **写入通道**（5 键已在 01 首写 ⇒ 本阶段走 patch 覆盖）：
 `python scripts/state-apply.py patch --file <estimate 字段 JSON>`（`patch` 只覆盖**已存在**顶层键，拒新键）；
