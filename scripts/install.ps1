@@ -32,6 +32,14 @@
 #          · 现判据 = `Test-HookCommand`，只遍历 hooks.<HookName>[].hooks[].command（fail-open：
 #            解析失败 = 判未注册，走保守合并）；同批修 Step 4b-2 的 --dispatch / --stop-guard；
 #          · Step 8 新增装后自检：注册没生效即 exit 1（对齐 F3 / -WithQqbot 半装硬失败口径）。
+# v2.8.0 — ★ GATE-QQOPEN（2026-11-27）：`-WithQqbot` 顺带分发**开闸执行器** tools/gate/open-bypass.js
+#          · 动因：「QQ 确认#N 只回执不执行」的服务侧能力早已齐备（execEnv 注入 QQ_CONFIRM_ID +
+#            daemon.config.json 的 commandAllowlist 前缀匹配），缺的只是**被白名单允许执行的脚本**；
+#            执行器留在单个项目里 ⇒ 其余项目永远走「手动敲 Set-Content」。
+#          · 不设独立开关：执行器离开 qqbot 服务即不可用（第一道护栏是服务注入的环境令牌），
+#            白名单也住在 qqbot 实例配置里 ⇒ 独立开关只会造出两种半装。
+#          · 三条硬约束同 qqbot：源缺硬失败 / 只拷贝不代跑 / 无需排除清单（tools/gate 无
+#            secret、无 runtime、无实例配置）。
 # ============================================================
 
 param(
@@ -126,6 +134,50 @@ function Install-QqbotComponent {
         exit 1
     }
     Add-QqbotGitignore -Root $Root
+    # ★ GATE-QQOPEN（2026-11-27）：执行器与 qqbot 同源同命（见 Install-GateComponent 头注）。
+    Install-GateComponent -Root $Root
+}
+
+# ── 可选组件：开闸执行器（tools/gate/open-bypass.js）────────────────────────
+# 动因（2026-11-27）：QQ「确认#N」原先只回执、不执行。服务侧能力已齐（qqbot-service.js
+#   execEnv 注入 QQ_CONFIRM_ID；isCommandAllowed 按 daemon.config.json → commandAllowlist
+#   前缀匹配），缺的是「被白名单允许执行的脚本」本身 —— 少一个文件，整条链路空转，
+#   而缺失是**静默**的（白名单空 ⇒ 请求体命令被丢弃，只回执成功）。
+#
+# 为什么并入 -WithQqbot 而非独立开关：执行器离开服务即不可用（第一道护栏 = 服务才注入的
+#   QQ_CONFIRM_ID），白名单也住在 qqbot 的实例配置里 ⇒ 独立开关只会产出「装了却没人能调」
+#   或「白名单指向不存在的文件」两种半装。
+#
+# 三条硬约束（措辞与 Install-QqbotComponent 对齐）：
+#   ① **源缺硬失败**：不许「装完没有组件」当成功（同 F3 / Step 8 自检口径）；
+#   ② **只拷贝，不代跑**：不落 .gate-bypass 标记、不改 daemon.config.json 白名单
+#      （那是按项目定制的实例配置，且开闸动作必须由用户确认触发）；
+#   ③ **无需排除清单**：tools/gate 无 secret / 无 runtime / 无实例配置，整目录直拷
+#      —— 与 qqbot 委托 install-all.ps1 的理由相反（那边的排除表是防 secret 泄漏）。
+function Install-GateComponent {
+    param([string]$Root)
+
+    $srcEntry = Join-Path $EngineDir 'tools\gate\open-bypass.js'
+    if (-not (Test-Path $srcEntry)) {
+        Write-Host "  ❌ optional component source missing: $srcEntry"
+        Write-Host "     The install source must be the engine repo (it carries the top-level tools/gate)."
+        exit 1
+    }
+    if ($DryRun) {
+        Write-Host "  [dry-run] would copy $srcEntry -> $(Join-Path $Root 'tools\gate')"
+        return
+    }
+
+    $dstDir = Join-Path $Root 'tools\gate'
+    New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+    Copy-Item -Force $srcEntry (Join-Path $dstDir 'open-bypass.js')
+    if (-not (Test-Path (Join-Path $dstDir 'open-bypass.js'))) {
+        Write-Host "  ❌ optional component missing after copy: $(Join-Path $dstDir 'open-bypass.js')"
+        exit 1
+    }
+    Write-Host "  ✅ gate executor copied: $(Join-Path $dstDir 'open-bypass.js')"
+    Write-Host '     ℹ  enable per project (tools\qqbot\daemon.config.json): "commandAllowlist": ["node tools/gate/open-bypass.js"]'
+    Write-Host '     ℹ  marker state: node tools\gate\open-bypass.js --status'
 }
 
 # 凭证泄漏面加固：项目侧 .gitignore 通常没有 qqbot 规则，而 install-all 第 3 步会生成
@@ -308,6 +360,7 @@ if ($ComponentsOnly) {
     Install-QqbotComponent -Root (Get-Location).Path
     Write-Host "  ℹ   下一步（需你在本项目执行）:"
     Write-Host "      powershell -NoProfile -ExecutionPolicy Bypass -File tools\qqbot\install-all.ps1"
+    Write-Host '      并在 tools\qqbot\daemon.config.json 放开白名单: "commandAllowlist": ["node tools/gate/open-bypass.js"]'
     exit 0
 }
 
@@ -807,6 +860,13 @@ Write-Host "[Step 8/8] Gate self-test..."
 if ($WithQqbot -and -not (Test-Path 'tools\qqbot\install-all.ps1')) {
     Write-Host "  ❌ -WithQqbot was requested but tools\qqbot\install-all.ps1 is missing."
     Write-Host "     Refusing to report success (silent half-install)."
+    exit 1
+}
+# ★ GATE-QQOPEN（2026-11-27）：与上一条同型 —— qqbot 在、执行器缺 ⇒ 用户回「确认#N」仍只回执不执行。
+#   这是本组件最危险的失败形状（表面全绿、链路空转），故与 qqbot 同等硬失败。
+if ($WithQqbot -and -not (Test-Path 'tools\gate\open-bypass.js')) {
+    Write-Host "  ❌ -WithQqbot was requested but tools\gate\open-bypass.js is missing."
+    Write-Host "     QQ confirm would have no executor to run (silent half-install)."
     exit 1
 }
 $gateTestScript = "$SkillTarget\scripts\run-gate-tests.mjs"
