@@ -104,6 +104,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -Compone
 - qqbot：在项目根跑 `powershell -File tools\qqbot\install-all.ps1`。细节见 `tools/qqbot/README.md`。
 - session-hub：跑 `%LOCALAPPDATA%\codebuddy-hub\install-all.ps1 -ProjectRoot <项目根> -ProjectId <id>`
   —— 共享型**代码不在项目里**（主动拷进项目会与运行实例抢 18766 端口），细节见 `tools/session-hub/README.md`。
+- 另有 `gate`（开闸执行器 `tools\gate\open-bypass.js`）：**随 `-WithQqbot` 同装、无独立开关**（执行器离开 QQ 服务即不可用，白名单也住在 qqbot 实例配置里）。要让「QQ 卡片确认」真的执行命令，还须在 `tools\qqbot\daemon.config.json` 放开
+  `"commandAllowlist": ["node tools/gate/open-bypass.js"]` 并重启服务；判据 = `/health` 的 `cmdPolicy` 从 `config-only` 变 `allowlist`。
 
 均仅 Windows（install.sh 接受同名参数但只提示、不拷贝）。
 
@@ -114,6 +116,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -Compone
 | qqbot | 未分发 | `<项目根>\tools\qqbot` 不存在 | `-WithQqbot -ComponentsOnly` |
 | qqbot | 已分发未启用 | 目录在，但 manifest 的 `notifications.adapter` 不是 `qqbot` | 跑一次 `tools\qqbot\install-all.ps1` |
 | qqbot | 已启用 | 目录在 **且** adapter = `qqbot` | `curl http://127.0.0.1:18765/health` |
+| gate | 未分发 | `<项目根>\tools\gate\open-bypass.js` 不存在 | 重跑 `-WithQqbot -ComponentsOnly`（随 qqbot 同装） |
+| gate | 已分发未放开 | 文件在，但 `commandAllowlist` 为空 / 不含该脚本（`/health` 仍 `config-only`） | 在 `tools\qqbot\daemon.config.json` 加一行并重启服务 |
+| gate | 已启用 | `/health` 的 `cmdPolicy=allowlist` | 发卡：`node tools\qqbot\request-confirm.js --command "node tools/gate/open-bypass.js --ttl N"` |
 | session-hub | 未分发 | `%LOCALAPPDATA%\codebuddy-hub\server.js` 不存在 | `-WithSessionHub -ComponentsOnly` |
 | session-hub | 已分发未启用 | 代码在，但本项目 id 不在 `projects[]` | `install-all.ps1 -ProjectRoot <根> -ProjectId <id>` |
 | session-hub | 已启用 | 在清单 **且** `/p/<id>/health` 200 | 打开 `http://127.0.0.1:18766/p/<id>/` |

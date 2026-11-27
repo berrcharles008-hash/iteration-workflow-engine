@@ -104,12 +104,15 @@ sj-iteration-workflow-engine/
 
 #### 可选组件（默认不装）
 
-可选组件与核心引擎分开分发：默认**不安装**，需要时显式开启。安装期由安装器（或代为执行安装的 Agent）先问一句「是否需要 QQ 通知通道 / 会话监控面板」，同意才装、拒绝则不装。两个组件的类型不同（per-project vs 共享型），开关互相独立。
+可选组件与核心引擎分开分发：默认**不安装**，需要时显式开启。安装期由安装器（或代为执行安装的 Agent）先问一句「是否需要 QQ 通知通道 / 会话监控面板」，同意才装、拒绝则不装。组件分两类（per-project vs 共享型），两个**开关**互相独立；`gate` 没有自己的开关 —— 它随 `-WithQqbot` 同装（执行器离开 QQ 服务即不可用，理由见下表注）。
 
 | 组件 | 类型 | 作用 | 开关 |
 |---|---|---|---|
 | `qqbot` | per-project | QQ 通知 + 双向确认：任务完成推送、待确认 `#N` 回执、工位外驱动会话继续、成员卡死告警 | `install.ps1 -WithQqbot` |
+| `gate` | per-project（随 qqbot 同装） | 开闸执行器 `tools/gate/open-bypass.js`：让「QQ 卡片确认」真正落 `.gate-bypass` 标记（Agent 直跑仍被拒，用户确认 + TTL + 审计三重护栏） | 无独立开关，随 `-WithQqbot` |
 | `session-hub` | 共享型（一进程服务 N 个项目） | 会话监控中心：登记 + 实时查看 + 回放各 CLI headless 会话，`/p/<id>/` 按项目隔离 | `install.ps1 -WithSessionHub` |
+
+> `gate` 为什么不设独立开关：它的第一道护栏是环境令牌 `QQ_CONFIRM_ID`，**只有 qqbot 服务执行「用户已确认的待确认项」时才会注入**；允许哪些命令执行的白名单也住在 qqbot 的实例配置（`tools/qqbot/daemon.config.json` → `commandAllowlist`）。单独装执行器只会得到「装了没人能调」或「白名单指向不存在的文件」两种半装。
 
 ```powershell
 # 安装期一并装（Windows）
@@ -127,9 +130,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -Compone
 边界（刻意如此，勿当成缺失）：
 
 - 安装器**只拷贝** tools 目录下的 qqbot 工具包 → `<项目根>\tools\qqbot`，并幂等追加 .gitignore 规则（凭据文件 qqbot.creds.json 含 secret，禁止入库）；
+- `-WithQqbot` 同批拷贝 `tools\gate\open-bypass.js`：它**无需排除清单**（无 secret / 无 runtime / 无实例配置），但白名单是**每项目手改**的实例配置 —— 装完还须在 `tools\qqbot\daemon.config.json` 放开 `"commandAllowlist": ["node tools/gate/open-bypass.js"]`，`/health` 的 `cmdPolicy` 从 `config-only` 变 `allowlist` 才算真正生效；
 - 它**不会**注册自启、创建计划任务、启动服务、改 `notifications.adapter` —— 这几项都是单机单实例（快捷方式名 / 计划任务名 / 端口 18765 全局唯一，第二个项目装一遍会静默顶掉第一个），必须由你在自己项目里执行 tools\qqbot\install-all.ps1；
 - 组件的启用、运维与卸载见 tools/qqbot/README.md；
-- **状态三态**：未分发 / 已分发**未启用** / 已启用 —— 查询用 `install.ps1 -ComponentsOnly`（只读，不改任何文件）。判据唯一来源是 manifest 的 `notifications.adapter`，「目录在」不等于「已生效」；
+- **状态三态**：未分发 / 已分发**未启用** / 已启用 —— 查询用 `install.ps1 -ComponentsOnly`（只读，不改任何文件）。判据唯一来源是 manifest 的 `notifications.adapter`，「目录在」不等于「已生效」；`gate` 的额外判据是 `/health` 的 `cmdPolicy=allowlist`（文件在 ≠ 命令被允许）；
 - **分发源 = 引擎仓库顶层的 tools 目录，不常驻项目**（不在 skill 目录里留副本：副本无更新责任人，且容易被误当活实例跑）；
 - 该组件仅支持 Windows；install.sh 接受同名参数但只提示、不拷贝（装一份跑不起来的工具包比不装更糟）。
 - **session-hub 是共享型**：安装器只把代码同步到宿主层 `%LOCALAPPDATA%\codebuddy-hub`，**不在项目侧留任何副本**（第二份代码会与运行实例抢 18766 端口），也不写 .gitignore（项目侧零落盘）。登记项目 / 启动 / 自启必须你显式执行 `%LOCALAPPDATA%\codebuddy-hub\install-all.ps1 -ProjectRoot <项目根> -ProjectId <id>`；
@@ -257,12 +261,15 @@ Project-level configuration lives in `project/`. Edit these files to match your 
 
 #### Optional Component (off by default)
 
-Optional components ship separately from the core engine: **nothing is installed by default**; opt in explicitly. At install time the installer (or the agent driving it) should first ask "do you want the QQ notification channel / session monitor?" — install only on a yes. The two components are of different types (per-project vs shared), and their switches are independent.
+Optional components ship separately from the core engine: **nothing is installed by default**; opt in explicitly. At install time the installer (or the agent driving it) should first ask "do you want the QQ notification channel / session monitor?" — install only on a yes. Components come in two types (per-project vs shared) and the two **switches** are independent; `gate` has no switch of its own — it ships with `-WithQqbot` (the executor is useless without the QQ service, see the note below the table).
 
 | Component | Type | What it does | Switch |
 |---|---|---|---|
 | `qqbot` | per-project | QQ notifications + two-way confirmation: completion push, pending `#N` replies, driving a session while away from the desk, stalled-teammate alerts | `install.ps1 -WithQqbot` |
+| `gate` | per-project (shipped with qqbot) | Bypass executor `tools/gate/open-bypass.js`: turns a QQ-card confirmation into an actual `.gate-bypass` marker (a direct agent run is still refused — user confirm + TTL + audit) | no separate switch, ships with `-WithQqbot` |
 | `session-hub` | shared (one process serves N projects) | Session monitor: register + live view + replay of headless CLI sessions, isolated per project under `/p/<id>/` | `install.ps1 -WithSessionHub` |
+
+> Why `gate` has no switch of its own: its first guard is the `QQ_CONFIRM_ID` env token, which **only the qqbot service injects when it executes a user-confirmed pending item**; the command allowlist also lives in the qqbot instance config (`tools/qqbot/daemon.config.json` → `commandAllowlist`). Shipping the executor alone yields "nobody can invoke it" or "the allowlist points at a missing file".
 
 ```powershell
 # Install together with the skill (Windows)
@@ -280,9 +287,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -Compone
 Boundaries (by design, not omissions):
 
 - The installer **only copies** the qqbot toolkit under tools → `<project root>\tools\qqbot`, and idempotently appends .gitignore rules (the credentials file qqbot.creds.json holds a secret — never commit it);
+- `-WithQqbot` also copies `tools\gate\open-bypass.js`: it needs **no exclusion list** (no secret / no runtime / no instance config), but the allowlist is a **per-project, hand-edited** instance setting — after installing you must open `"commandAllowlist": ["node tools/gate/open-bypass.js"]` in `tools\qqbot\daemon.config.json`; only when `/health` reports `cmdPolicy: allowlist` (up from `config-only`) is it really enabled;
 - It does **not** register autostart, create the scheduled task, start the service, or flip `notifications.adapter` — those are per-host singletons (shortcut name / task name / port 18765 are globally unique; a second project silently takes over the first), so you must run tools\qqbot\install-all.ps1 in your own project;
 - Enable / operate / uninstall: see tools/qqbot/README.md;
-- **Three states**: not distributed / distributed but **not enabled** / enabled — query with `install.ps1 -ComponentsOnly` (read-only). The single source of truth is `notifications.adapter` in the manifest; "the directory exists" is not "it is active";
+- **Three states**: not distributed / distributed but **not enabled** / enabled — query with `install.ps1 -ComponentsOnly` (read-only). The single source of truth is `notifications.adapter` in the manifest; "the directory exists" is not "it is active". For `gate` the extra criterion is `cmdPolicy=allowlist` on `/health` (file present ≠ command allowed);
 - **Distribution source = the top-level tools directory of the engine repo; it does not live in the project** (no copy inside the skill dir: a copy has no update owner and is easily mistaken for the live instance);
 - Windows only. install.sh accepts the same flags but only prints a note (shipping a toolkit that cannot run is worse than not shipping it).
 - **session-hub is a shared component**: the installer only syncs code to the host layer `%LOCALAPPDATA%\codebuddy-hub` — it leaves **no copy in the project** (a second copy fights the live instance for port 18766) and touches no .gitignore (zero project-side writes). Registering the project / starting / autostart must be done by you: `%LOCALAPPDATA%\codebuddy-hub\install-all.ps1 -ProjectRoot <root> -ProjectId <id>`;

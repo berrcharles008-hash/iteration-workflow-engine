@@ -40,6 +40,15 @@
 #            白名单也住在 qqbot 实例配置里 ⇒ 独立开关只会造出两种半装。
 #          · 三条硬约束同 qqbot：源缺硬失败 / 只拷贝不代跑 / 无需排除清单（tools/gate 无
 #            secret、无 runtime、无实例配置）。
+# v2.9.0 — ★ SH-DIST-WIRE（2026-11-27）：补齐 `-WithSessionHub` 的**实现**（此前只有文档）
+#          · 病象：README / quickstart / install.sh 全部文档化 `-WithSessionHub`，但本文件 param
+#            块没有该开关 ⇒ 照文档执行直接「找不到参数」错误，全量安装 8 步一步都跑不到。
+#          · 形状同 qqbot：源缺硬失败 / 只拷贝不代跑（委托 install-all.ps1 -CopyOnly）/ 排除
+#            清单单一来源（仍由 install-all.ps1 持有，本文件不写第二份）。
+#          · ★ 与 per-project 型的根本差异：**项目侧零落盘** —— 代码只同步宿主层
+#            %LOCALAPPDATA%\codebuddy-hub（共享型，第二份代码会与运行实例抢 18766 端口）。
+#          · 同时补 `-ComponentsOnly` 的四态探针（未分发 / 本项目未登记 / 已启用 / 已登记但
+#            探活失败），对齐 README「两个组件一起报」的承诺。
 # ============================================================
 
 param(
@@ -48,8 +57,10 @@ param(
     [switch]$NoBackup = $false,
     [switch]$Force = $false,
     [string]$SpecsDir = $null,
-    # 可选组件：QQ 通知通道（tools/qqbot）。默认不装，必须显式开关。
+    # 可选组件：QQ 通知通道（tools/qqbot）+ 随装的开闸执行器（tools/gate）。默认不装，必须显式开关。
     [switch]$WithQqbot = $false,
+    # 可选组件：会话监控中心（tools/session-hub）。共享型：代码只落宿主层，项目侧零落盘。
+    [switch]$WithSessionHub = $false,
     # 轻量后装模式：只做可选组件，跳过后 8 步（不备份 IDE 目录、不重装 engine/scripts）。
     [switch]$ComponentsOnly = $false
 )
@@ -180,6 +191,79 @@ function Install-GateComponent {
     Write-Host '     ℹ  marker state: node tools\gate\open-bypass.js --status'
 }
 
+# ── 可选组件：会话监控中心（tools/session-hub · 共享型）────────────────────
+# 动因（2026-11-27 SH-DIST-WIRE）：README / quickstart / install.sh 早就文档化
+#   `-WithSessionHub`（含示例命令、四态表），但本文件 param 块里**没有这个开关** ——
+#   照文档执行 = PowerShell「找不到参数」，全量安装 8 步一步都跑不到。本函数补齐已承诺的行为。
+#
+# 三条硬约束（措辞与 Install-QqbotComponent / Install-GateComponent 对齐）：
+#   ① **源缺硬失败**：不许「装完没有组件」当成功；
+#   ② **只拷贝，不代跑**：委托 install-all.ps1 -CopyOnly ⇒ 不登记项目、不启动 hub、
+#      不建自启/计划任务（共享型单进程，第二个实例会抢 18766 端口）；
+#   ③ **排除清单单一来源**：仍由 install-all.ps1 的 $EXCLUDE_DIRS / $EXCLUDE_FILES 持有
+#      （hub.config.json / logs / sessions 等实例态不得进包），本文件不写第二份。
+#
+# ★ 与 per-project 型的根本差异：**项目侧零落盘**。代码只同步到宿主层
+#   `%LOCALAPPDATA%\codebuddy-hub`（design/optional-component-distribution.md L5：
+#   主动拷进项目会与运行实例抢端口）⇒ 本函数刻意**不接收 -Root**：项目根对它无意义，
+#   登记项目是用户的显式动作（install-all.ps1 -ProjectRoot … -ProjectId …）。
+function Install-SessionHubComponent {
+    $srcEntry = Join-Path $EngineDir 'tools\session-hub\install-all.ps1'
+    if (-not (Test-Path $srcEntry)) {
+        Write-Host "  ❌ optional component source missing: $srcEntry"
+        Write-Host "     The install source must be the engine repo (it carries the top-level tools/session-hub)."
+        Write-Host "     An already-installed skill copy does NOT carry tools/ (by design)."
+        exit 1
+    }
+
+    $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $srcEntry, '-CopyOnly')
+    if ($DryRun) { $argv += '-DryRun' }
+    & powershell.exe @argv
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  ❌ optional component copy failed (install-all.ps1 -CopyOnly exit $LASTEXITCODE)"
+        exit 1
+    }
+    if ($DryRun) { return }
+
+    $hubDir = Join-Path $env:LOCALAPPDATA 'codebuddy-hub'
+    if (-not (Test-Path (Join-Path $hubDir 'server.js'))) {
+        Write-Host "  ❌ optional component missing after copy: $(Join-Path $hubDir 'server.js')"
+        exit 1
+    }
+    Write-Host "  ✅ session-hub code staged at host layer: $hubDir"
+    Write-Host '     ℹ  no project-side copy by design (a 2nd copy would fight the live instance for port 18766)'
+    Write-Host '     ℹ  register this project (you run it): install-all.ps1 -ProjectRoot <root> -ProjectId <id>'
+}
+
+# 共享型组件状态 —— **四态**，且**按项目**判定（spec L5.3；与 install-all.ps1 的 Get-StateOf 同语义）。
+# 为什么按项目而非按全局：代码在 ≠ 本项目在 projects[] ≠ /p/<id>/ 可访问。「代码在」最常见，
+# 也最容易被误读成「已生效」，故探针必须落到本项目 root 上（无前缀 /health 只代表缺省项目）。
+function Get-SessionHubComponentState {
+    $hubDir = Join-Path $env:LOCALAPPDATA 'codebuddy-hub'
+    if (-not (Test-Path (Join-Path $hubDir 'server.js'))) { return 'missing' }
+    $cfgFile = Join-Path $hubDir 'hub.config.json'
+    if (-not (Test-Path $cfgFile)) { return 'staged' }
+    $cfg = $null
+    try { $cfg = Get-Content $cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return 'staged' }
+    if (-not $cfg -or -not $cfg.projects) { return 'staged' }
+
+    # 路径归一：小写 + 正斜杠转反斜杠 + 去尾分隔符（配置里允许写 D:/a/b）
+    $here = ([IO.Path]::GetFullPath((Get-Location).Path)).ToLowerInvariant().Replace('/', '\').TrimEnd('\')
+    $hit = @($cfg.projects | Where-Object {
+        $r = ([string]$_.root).ToLowerInvariant().Replace('/', '\').TrimEnd('\')
+        $r -and ($r -eq $here)
+    })[0]
+    if (-not $hit) { return 'staged' }
+
+    $port = if ($cfg.port) { [int]$cfg.port } else { 18766 }
+    try {
+        Invoke-RestMethod -Method Get -Uri ('http://127.0.0.1:' + $port + '/p/' + [string]$hit.id + '/health') -TimeoutSec 2 | Out-Null
+        return 'enabled'
+    } catch {
+        return 'enabled-degraded'
+    }
+}
+
 # 凭证泄漏面加固：项目侧 .gitignore 通常没有 qqbot 规则，而 install-all 第 3 步会生成
 #   qqbot.creds.json（含 secret）⇒ 一次 `git add .` 就把密钥提交了。幂等追加；写失败只告警
 #   （不因为 .gitignore 不可写就让整次安装失败）。
@@ -276,12 +360,26 @@ if ($DryRun) {
         Write-Host "      * 只拷贝：排除 daemon.config.json / qqbot.creds.json / *.log / *.jsonl / runtime/"
         Write-Host "      * 不做：自启注册 / 计划任务 / 启动服务 / 改 notifications.adapter（单机单实例，须你显式执行）"
         Write-Host "      * 追加 .gitignore 规则（qqbot.creds.json 含 secret，防入库）"
+        Write-Host "    + tools\gate\         → <安装根>\tools\gate\    (开闸执行器，随 qqbot 同装；无独立开关)"
+        Write-Host '      * 装后仍需在 tools\qqbot\daemon.config.json 放开: "commandAllowlist": ["node tools/gate/open-bypass.js"]'
         Write-Host "      > 装后下一步: powershell -NoProfile -ExecutionPolicy Bypass -File tools\qqbot\install-all.ps1"
     } else {
         switch (Get-QqbotComponentState) {
             'enabled' { Write-Host "    状态: 已启用（tools\qqbot + notifications.adapter=qqbot）—— 未加 -WithQqbot，本次不动" }
             'staged'  { Write-Host "    状态: 已分发**未启用**（tools\qqbot 在，adapter 不是 qqbot）—— 启用见 tools\qqbot\install-all.ps1" }
             default   { Write-Host "    状态: 未分发 —— 需要 QQ 通知时加 -WithQqbot（后装: -WithQqbot -ComponentsOnly）" }
+        }
+    }
+    if ($WithSessionHub) {
+        Write-Host "    + tools\session-hub\  → $env:LOCALAPPDATA\codebuddy-hub\   (共享型：项目侧零副本，委托 install-all.ps1 -CopyOnly)"
+        Write-Host "      * 不做：登记项目 / 启动 hub / 自启（单进程单实例 18766，须你显式执行）"
+        Write-Host "      > 装后下一步: %LOCALAPPDATA%\codebuddy-hub\install-all.ps1 -ProjectRoot <项目根> -ProjectId <id>"
+    } else {
+        switch (Get-SessionHubComponentState) {
+            'enabled'          { Write-Host "    session-hub 状态: 本项目已启用（在 projects[] 且 /p/<id>/health 200）" }
+            'enabled-degraded' { Write-Host "    session-hub 状态: 已登记但**探活失败** —— 起停 %LOCALAPPDATA%\codebuddy-hub\start-hub.ps1" }
+            'staged'           { Write-Host "    session-hub 状态: 代码在但**本项目未登记** —— install-all.ps1 -ProjectRoot/-ProjectId" }
+            default            { Write-Host "    session-hub 状态: 未分发 —— 需要会话监控面板时加 -WithSessionHub" }
         }
     }
     Write-Host ""
@@ -337,8 +435,8 @@ if ($DryRun) {
 #   做备份（下方 Backup 段）再整目录替换 engine/scripts —— 代价与风险都不匹配「只加一个组件」。
 # 故在此**早退**：只跑组件拷贝，不备份、不查依赖、不动 engine/scripts/manifest/hooks。
 if ($ComponentsOnly) {
-    if (-not $WithQqbot) {
-        # 无参调用 = 组件状态探针（可随时随地查；输出三态，避免"目录在 = 已生效"的误读）
+    if (-not $WithQqbot -and -not $WithSessionHub) {
+        # 无参调用 = 组件状态探针（可随时随地查；三态/四态并列输出，避免"目录在 = 已生效"的误读）
         switch (Get-QqbotComponentState) {
             'enabled' {
                 Write-Host "  ✅ qqbot 已启用：tools\qqbot + notifications.adapter=qqbot"
@@ -354,13 +452,38 @@ if ($ComponentsOnly) {
                 Write-Host "     （安装期一并装: 加 -WithQqbot 即可；默认不装）"
             }
         }
+        switch (Get-SessionHubComponentState) {
+            'enabled' {
+                Write-Host "  ✅ session-hub 已启用：本项目在 projects[] 且 /p/<id>/health 200"
+            }
+            'enabled-degraded' {
+                Write-Host "  ⚠  session-hub 已登记但**探活失败**：本项目在 projects[]，/p/<id>/health 不通"
+                Write-Host "     起停: %LOCALAPPDATA%\codebuddy-hub\start-hub.ps1（端口冲突 / 未启动）"
+            }
+            'staged' {
+                Write-Host "  ◐  session-hub 已分发但**本项目未登记**：代码在宿主层，projects[] 里没有本项目 root"
+                Write-Host "     登记: %LOCALAPPDATA%\codebuddy-hub\install-all.ps1 -ProjectRoot <项目根> -ProjectId <id>"
+            }
+            default {
+                Write-Host "  ○  session-hub 未分发。安装: scripts\install.ps1 -WithSessionHub -ComponentsOnly"
+                Write-Host "     （安装期一并装: 加 -WithSessionHub 即可；共享型，项目侧零落盘）"
+            }
+        }
         exit 0
     }
-    Write-Host "[components] Installing optional component: qqbot ..."
-    Install-QqbotComponent -Root (Get-Location).Path
-    Write-Host "  ℹ   下一步（需你在本项目执行）:"
-    Write-Host "      powershell -NoProfile -ExecutionPolicy Bypass -File tools\qqbot\install-all.ps1"
-    Write-Host '      并在 tools\qqbot\daemon.config.json 放开白名单: "commandAllowlist": ["node tools/gate/open-bypass.js"]'
+    if ($WithQqbot) {
+        Write-Host "[components] Installing optional component: qqbot ..."
+        Install-QqbotComponent -Root (Get-Location).Path
+        Write-Host "  ℹ   下一步（需你在本项目执行）:"
+        Write-Host "      powershell -NoProfile -ExecutionPolicy Bypass -File tools\qqbot\install-all.ps1"
+        Write-Host '      并在 tools\qqbot\daemon.config.json 放开白名单: "commandAllowlist": ["node tools/gate/open-bypass.js"]'
+    }
+    if ($WithSessionHub) {
+        Write-Host "[components] Installing optional component: session-hub ..."
+        Install-SessionHubComponent
+        Write-Host "  ℹ   共享型：代码已落宿主层，项目侧**无副本**。登记本项目（需你执行）:"
+        Write-Host "      %LOCALAPPDATA%\codebuddy-hub\install-all.ps1 -ProjectRoot <项目根> -ProjectId <id>"
+    }
     exit 0
 }
 
@@ -502,16 +625,30 @@ Copy-Item -Force "$EngineDir\SKILL.template.md" "$SkillTarget\"
 # 不进分母：沿用既有 `7b` 的「b 步」约定，8 处 `[Step N/8]` 文案无需联动。
 # 装到**安装根** `<cwd>\tools\qqbot`（非 skill 目录内）：notify-adapter / gate 与
 # install-all 的身份判定都以「项目根/tools/qqbot」为基准；放进 skill 目录 = 死副本。
-if ($WithQqbot) {
-    Write-Host "[Step 2b/8] Optional component: qqbot..."
-    Install-QqbotComponent -Root (Get-Location).Path
-    Write-Host "  ℹ   本步只拷贝。需要真正启用（ws 依赖 / 凭据 / Stop hook / notifications.adapter /"
-    Write-Host "      自启 / 看门狗 / health）请在本项目执行："
-    Write-Host "      powershell -NoProfile -ExecutionPolicy Bypass -File tools\qqbot\install-all.ps1"
+if ($WithQqbot -or $WithSessionHub) {
+    if ($WithQqbot) {
+        Write-Host "[Step 2b/8] Optional component: qqbot..."
+        Install-QqbotComponent -Root (Get-Location).Path
+        Write-Host "  ℹ   本步只拷贝。需要真正启用（ws 依赖 / 凭据 / Stop hook / notifications.adapter /"
+        Write-Host "      自启 / 看门狗 / health）请在本项目执行："
+        Write-Host "      powershell -NoProfile -ExecutionPolicy Bypass -File tools\qqbot\install-all.ps1"
+    }
+    if ($WithSessionHub) {
+        Write-Host "[Step 2b/8] Optional component: session-hub..."
+        Install-SessionHubComponent
+        Write-Host "  ℹ   共享型：代码只落宿主层 `%LOCALAPPDATA%\codebuddy-hub`，项目侧零副本。"
+        Write-Host "      登记本项目（需你执行）:"
+        Write-Host "      %LOCALAPPDATA%\codebuddy-hub\install-all.ps1 -ProjectRoot <项目根> -ProjectId <id>"
+    }
 } else {
     switch (Get-QqbotComponentState) {
         'enabled' { Write-Host "[Step 2b/8] Optional component qqbot present and enabled (not updated without -WithQqbot)" }
         'staged'  { Write-Host "[Step 2b/8] Optional component qqbot staged but NOT enabled (run tools\qqbot\install-all.ps1 to enable)" }
+    }
+    switch (Get-SessionHubComponentState) {
+        'enabled'          { Write-Host "[Step 2b/8] Optional component session-hub enabled for this project" }
+        'enabled-degraded' { Write-Host "[Step 2b/8] Optional component session-hub registered but probe FAILED (start-hub.ps1)" }
+        'staged'           { Write-Host "[Step 2b/8] Optional component session-hub staged but NOT registered for this project" }
     }
 }
 
@@ -869,6 +1006,13 @@ if ($WithQqbot -and -not (Test-Path 'tools\gate\open-bypass.js')) {
     Write-Host "     QQ confirm would have no executor to run (silent half-install)."
     exit 1
 }
+# ★ SH-DIST-WIRE（2026-11-27）：共享型同理 —— 源码在、宿主层没落地 = 半装；而宿主层路径
+#   不在项目里，用户不会顺手发现（比 per-project 型更隐蔽），必须在这里硬失败。
+if ($WithSessionHub -and -not (Test-Path (Join-Path $env:LOCALAPPDATA 'codebuddy-hub\server.js'))) {
+    Write-Host "  ❌ -WithSessionHub was requested but $(Join-Path $env:LOCALAPPDATA 'codebuddy-hub\server.js') is missing."
+    Write-Host "     Refusing to report success (silent half-install)."
+    exit 1
+}
 $gateTestScript = "$SkillTarget\scripts\run-gate-tests.mjs"
 $installedHook = if ($HookTarget) { Join-Path $HookTarget 'gate-check.mjs' } else { $null }
 if (-not (Test-Path $gateTestScript)) {
@@ -910,5 +1054,11 @@ if (Test-Path 'tools\qqbot\install-all.ps1') {
     Write-Host "   3. 📱 Optional QQ channel: copied → powershell -NoProfile -ExecutionPolicy Bypass -File tools\qqbot\install-all.ps1"
 } else {
     Write-Host "   3. 📱 Optional QQ channel (not installed): add -WithQqbot, or run scripts\install.ps1 -WithQqbot -ComponentsOnly later."
+}
+# 共享型同理常驻提示：代码不在项目里，缺席时用户没有任何本地线索。
+if (Test-Path (Join-Path $env:LOCALAPPDATA 'codebuddy-hub\server.js')) {
+    Write-Host "   4. 🖥  Optional session monitor: staged at host layer → register this project: %LOCALAPPDATA%\codebuddy-hub\install-all.ps1 -ProjectRoot <root> -ProjectId <id>"
+} else {
+    Write-Host "   4. 🖥  Optional session monitor (not installed): add -WithSessionHub (shared instance: no project-side copy)."
 }
 Write-Host "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

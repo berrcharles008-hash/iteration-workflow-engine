@@ -20,6 +20,8 @@
 | **可选组件 · per-project 型** | 一整个目录（代码 + 配置样例 + 安装器），**每项目一套**活实例，且需宿主级登记 | `tools/qqbot` |
 | **可选组件 · 共享型** | 一整个目录，**一份代码服务 N 个项目**，实例清单在组件配置里（判据见 L5） | `tools/session-hub` |
 
+> **分发关系不改变类型**：`tools/gate`（开闸执行器）属 **per-project 型**，但**没有独立开关** —— 它随 `-WithQqbot` 同装。判据：执行器离开 qqbot 服务即不可用（第一道护栏是服务执行「用户已确认项」时才注入的 `QQ_CONFIRM_ID`），允许执行哪些命令的白名单也住在 qqbot 的实例配置（`daemon.config.json → commandAllowlist`）⇒ 独立开关只会造出「装了没人能调」与「白名单指向不存在的文件」两种半装。安装侧对应 `install.ps1 → Install-GateComponent`（在 `Install-QqbotComponent` 末尾调用）。
+
 ---
 
 ## 二、生态对照（为什么是这个形状）
