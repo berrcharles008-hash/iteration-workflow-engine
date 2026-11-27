@@ -4,7 +4,9 @@
 //
 // 用法：
 //   node request-confirm.js --prompt "..." --command "..." \
-//        [--kind gate] [--timeoutMs 600000] [--verifySec 6] [--no-verify] [--port 18765] [--key <httpKey>]
+//        [--basis "拍板依据一句话"] [--kind gate] [--timeoutMs 600000] [--verifySec 6] [--no-verify] [--port 18765] [--key <httpKey>]
+//   ★ 方式2d（2026-11-27）：--basis = 内联拍板依据；不再自动附当前迭代阶段文档（门禁/运维类与迭代无关，
+//     自动挂阶段文档会造成依据错乱）。长文依据请改用 ask.js 登记（支持 --docPath 指向 docs/iterations/_adhoc/ 下的依据 md）。
 //
 // 退出码：0=已登记且 QQ 已送达 ｜ 3=已登记但未能确认送达（QQ 可能发不出 ⇒ 用 hub 兜底）
 //         1=服务返回非 200 ｜ 2=连不上服务（**未登记任何编号**，先跑 start-service.ps1）
@@ -36,6 +38,7 @@ function parseArgs() {
     else if (k === '--timeoutMs') a.timeoutMs = parseInt(argv[++i], 10);
     else if (k === '--verifySec') a.verifySec = parseInt(argv[++i], 10);
     else if (k === '--no-verify') a.verifySec = 0;
+    else if (k === '--basis') a.basis = argv[++i];          // ★ 方式2d：内联拍板依据（可多行）
   }
   return a;
 }
@@ -71,7 +74,8 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
   const port = args.port || cfgPort;
   const q = new URL('http://localhost');
   if (args.key) q.searchParams.set('key', args.key);
-  const body = JSON.stringify({ prompt: args.prompt || '', command: args.command || '', timeoutMs: args.timeoutMs, kind });
+  const body = JSON.stringify({ prompt: args.prompt || '', command: args.command || '', timeoutMs: args.timeoutMs, kind,
+    basis: args.basis || '' });   // ★ 方式2d：内联拍板依据透传（服务端渲染到消息尾部）
   const offsetBefore = logSize();
 
   const res = await new Promise((resolve) => {

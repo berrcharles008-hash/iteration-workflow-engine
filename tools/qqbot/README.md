@@ -352,7 +352,7 @@ curl http://127.0.0.1:18765/health                   # 读数：.stall.{file,con
   ★ **不可逆动作的知会不走本脚本**：门禁改为直发单向通知（`notify.qqbot.js --kind gate`，无 `#N`、无待确认项、无答案文件 —— 因此没有"答复无人消费"的问题）。
   另：`--json` 现在只是输出格式（不再吞告警，因为没有告警分支了）；仍然**会等待**。
   测试隔离可用 `QQ_ANSWER_DIR=<临时目录>` 覆盖答案目录、`QQ_ASK_LEDGER=<临时文件>` 覆盖 ask 台账（生产不要传）。
-  等价退化 = 登记后手动跑 `wait-answer.ps1`（分片 ≤5 分钟/次，**总时限与 D 同为 30 分钟**（≤6 片）；**模式 D** 单片 900s、一轮 2 片 = 30 分钟 —— 细则唯一来源：`.codebuddy/skills/iteration-workflow/engine/waiting-protocol.md`；另见文末「方案 D」）：
+  等价退化 = 登记后手动跑 `wait-answer.ps1`（分片 ≤5 分钟/次，**总时限与 D 同为 30 分钟**（≤6 片）；**模式 D** 单片 900s、一轮 2 片 = 30 分钟 —— 细则唯一来源：`.codebuddy/skills/iteration-workflow/engine/collab/waiting-protocol.md`；另见文末「方案 D」）：
 
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\qqbot\wait-answer.ps1 -Id 3 -TimeoutSec 300
@@ -882,16 +882,18 @@ node tools/qqbot/qqbot-service.js --parse "B#12"        # 解析（打印 reply/
 
 ## 阶段文档链接自动附加（方式2 · 2026-10-06）
 
-QQ 待确认消息（`sleep`/`shutdown` 除外）尾部自动附「📄 拍板依据」链接 → hub 只读视图，手机看阶段产物后再拍板；QQ 内置浏览器拦未备案 .cn 域名 ⇒ 按消息提示复制链接到系统浏览器打开。
+> ⚠️ **2026-11-27 部分废止**：缺省**不再**自动推断「当前阶段文档」，依据须由发起方显式给出。现行口径见「方式2d」。
+
+QQ 待确认消息（`sleep`/`shutdown` 除外）尾部可附「📄 拍板依据」→ hub 只读视图，手机看材料后再拍板；QQ 内置浏览器拦未备案 .cn 域名 ⇒ 按消息提示复制链接到系统浏览器打开。
 
 **配置单源**：域名+key 唯一源 = `tools/session-hub/hub.config.json → doc.publicUrl / doc.key`；每次登记现读不缓存，换 key 免重启。`daemon.config.json → docLink {baseUrl, key}` 仅为非标准部署的显式覆盖段（一般不配）；两者都缺 = 不附链接（fail-open，未部署 session-hub 的项目自动跳过）。
 
-**登记精确页**（缺省自动推断「当前阶段文档」；两者都无 ⇒ **整段不附链接** —— 见下方「方式2c」）：
+**登记精确页**（★ 2026-11-27 起**必须显式传**，缺省不再推断；不传 ⇒ 整段不附 —— 见下方「方式2d」）：
 ```powershell
 node tools\qqbot\ask.js --prompt "03 技术方案是否通过？" --options "A=通过;B=驳回" `
   --docPath "2026-xx-xx-001/03-技术方案/03-技术方案.md"
 ```
-`--docPath` 相对 `docs/iterations/`（也可写 `--doc-path`）；服务端登记时校验：统一正斜杠、拒 `..`/绝对路径/`\0`、后缀 .md/.txt、文件须存在。**非法或未传 ⇒ 自动降级为「当前阶段文档」**（2026-10-07 修 R2，见「方式2c」）；阶段文档也落空 ⇒ **整段不附**（2026-10-07 修 R3：立项期等无依据文档场景不带链接）。
+`--docPath` 相对 `docs/iterations/`（也可写 `--doc-path`，含 `_adhoc/` 下的依据文档）；服务端登记时校验：统一正斜杠、拒 `..`/绝对路径/`\0`、后缀 .md/.txt、文件须存在。**未传 ⇒ 整段不附**；**非法/不存在 ⇒ 记 `[DOCPATH REJECT]` 日志并同样不附**（2026-11-27 方式2d 前的「自动降级为当前阶段文档」已废止）。短依据用 `--basis "…"` 内联，不必建文档。
 
 **消息尾部样例**：
 ```
@@ -901,6 +903,8 @@ node tools\qqbot\ask.js --prompt "03 技术方案是否通过？" --options "A=�
 ```
 
 ### 方式2b：静置邀请自动附「当前阶段文档」（2026-10-07）
+
+> ★ **2026-11-27 起缩窄**：自动推断**仅保留** idle 静置邀请与 `continue-iteration`（迭代推进类），标签改为「🧭 当前阶段上下文」；其余登记来源一律不推断。见「方式2d」。
 
 **缺口**：方式2 只覆盖 `ask.js --docPath` 显式登记；watcher 自动登记的 idle 静置邀请从不传 docPath ⇒ 恒回退列表页（实测 #14 邀请只给 `/doc/list`），而静置恰是最需要在工位外看阶段产物的场景。
 
@@ -931,6 +935,25 @@ node tools\qqbot\ask.js --prompt "03 技术方案是否通过？" --options "A=�
 - 修 R3（`renderRequestText` 链接门）：由「非 sleep/shutdown 就附」改为「**仅 `docPath` 非空才附**」⇒ 无依据文档整段不附；列表页兜底废除（此时列表页无当前迭代内容可看，且「（列表页·★当前迭代）」承诺与实况不符）。R1 的「（尚无文档）」占位对其它入口仍有效。
 - 修 R4（正文完整渲染）：新增 `clipPrompt()`（上限 900 字符、超限必留「…」，对齐 FIX-39 痕迹原则）；decision 类正文由 `firstLine`（首行硬切 120 且无痕迹 —— 实测 258 字符立项范围只显示到「…+组级」）改为**完整多行渲染**（首行进 ❓ 行、其余行缩进），普通提问分支同护栏。
 - 验收：离线自测 **16/16**（clipPrompt 4 + 链接门 7 + 正文渲染 5）+ 实态渲染演示（#2 真实 258 字符 prompt 完整显示至「详情见IDE。」、无任何链接行）。
+
+### 方式2d：依据来源改为「事项自身上下文」（2026-11-27 用户拍板）
+
+**触发**（用户实测 #1）：迭代窗口期内登记「开闸链路验收」这类**与迭代无关**的工具链确认，消息却自动附了当前迭代 `03-技术方案.md` 的链接 —— 事由与依据对不上，点开看到的是另一件事的方案。同类还发生在迭代内的独立事项（真依据是专题文档/排查记录，阶段文档讲的是别的）。
+
+**根因**：`resolveDocPath(explicit, buildPhaseDocPath)` 的缺省兜底 —— 只要 ACTIVE 有活跃迭代，**任何**登记来源（ask.js / 门禁 hook / notify / watcher）都会被自动填成「当前阶段最新文档」。
+
+**修复**：
+- `registerRequest` 缺省不再兜底：`docPath: resolveDocPath(o.docPath)`（仅显式值 + 合法性校验）。显式值非法/不存在 ⇒ 记 `[DOCPATH REJECT]` 日志（原先静默作废、依据凭空消失、排查无迹）。
+- **唯一自动推断入口**收敛为迭代推进类两类，且由各自登记处**显式**传：idle 静置邀请（watcher）、`continue-iteration`（QQ 口令「继续迭代」）。理由：这两类题面本身即「推进本迭代」，阶段文档确为其上下文。
+- 渲染层标签分派（`renderRequestText`）：迭代推进类 ⇒ `🧭 当前阶段上下文：`；其余 ⇒ `📄 拍板依据：`（与 basis 并存时链接行改 `📄 依据文档：`，避免两行同前缀）。
+- **新增内联依据 `--basis "…"`**（`ask.js` / `request-confirm.js`）：短依据直接显示在 QQ 消息里，不必点链接；服务端截 1200 字。与 `--docPath` 可并存（先文本、后链接）。
+- **依据落点（与迭代无关的事项）**：`docs/iterations/_adhoc/YYYY-MM-DD-<slug>.md` —— 目录名不匹配 `YYYY-MM-DD-NNN-*` 迭代正则 ⇒ 不入 `README.md` 清单、不进 `INDEX.md`、不出现在 hub 列表页，但 `/doc?path=_adhoc/…` 可直达（docRoot 内、`.md` 合法）。约定见 `docs/iterations/_adhoc/README.md`。
+
+**口径（Agent 侧，发起确认前必须自问「这次拍板靠什么材料」）**：
+① 有现成相关文档 ⇒ `--docPath`；② 只有几句话 ⇒ `--basis`；③ 都没有但值得留痕 ⇒ 先在 `_adhoc/` 写一份再 `--docPath`；④ 都没有也不值得写 ⇒ 不附。
+**禁止**为了"消息好看"随手挂当前阶段文档。
+
+**验证**：`node --check` ×3 + 离线渲染四组合（仅 basis / 仅 docPath 非迭代类 / docPath 迭代类 / 都无）+ 服务重启后实发一条 `--basis` 登记冒烟。
 
 ## IDE 自动推送兜底：会话历史 Watcher（已被合并服务取代，保留说明供参考）
 
@@ -1641,11 +1664,11 @@ powershell -File tools/qqbot/wait-answer.ps1 -Id N -TimeoutSec 300 -SinceIso <IS
 - **IDE 会话必须存活**（关 IDE/重启 ⇒ 链断 ⇒ 转 B）。
 - 等待期**必然表现为会话静置**：`watcher.skipIdleWhenOpenAsk`（默认 `true`）会在"**本会话**存在未决拍板项"时跳过静置邀请，避免误确认起 headless 与原会话撞车；该闸**按会话过滤**，别的会话的未决项不影响你。
 - 等待期若停服/待机（`关机`/`待机` 口令）：pending 队列在进程内存、**重启即丢**（实测 `nextId` 亦复位到 1）⇒ 恢复后需重新登记；恢复方须先核对是否已执行过（可用 `state.yaml` 的 `phase_status: blocked` 标注"等待用户"，零改动承载）。
-- 宿主崩溃（EH）会一并带走成员与主 Agent ⇒ 按 `.codebuddy/skills/iteration-workflow/engine/team-agent-strategy.md` §八 恢复。
+- 宿主崩溃（EH）会一并带走成员与主 Agent ⇒ 按 `.codebuddy/skills/iteration-workflow/engine/collab/team-agent-strategy.md` §八 恢复。
 
 ### ★ 等待时限与超时退化（2026-09-29 定案）
 
-> ★ **细则唯一来源（2026-10-01 起）= `.codebuddy/skills/iteration-workflow/engine/waiting-protocol.md`**（RESUME-3 批次 1 正本化）。本节为工具侧实现口径记录，与正本冲突时以正本为准。
+> ★ **细则唯一来源（2026-10-01 起）= `.codebuddy/skills/iteration-workflow/engine/collab/waiting-protocol.md`**（RESUME-3 批次 1 正本化）。本节为工具侧实现口径记录，与正本冲突时以正本为准。
 
 | 环节 | 口径 |
 |---|---|

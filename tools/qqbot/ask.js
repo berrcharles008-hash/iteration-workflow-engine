@@ -7,8 +7,13 @@
 //   node tools/qqbot/ask.js --prompt "…" --handoff --handoffPrompt "剩余工作：…"
 //   ★ 选择题（FIX-31）：--options "A=立即实施;B=先实证;C=仅记录" [--recommend B]
 //     ⇒ QQ 端渲染「A/B/C → 后果」对照表；用户回「B」或带编号「B#12」即可（不必回「确认#12」）
-//   ★ 方式2（2026-10-06）：--docPath "<迭代ID>/<文档>.md"（相对 docs/iterations，也可写 --doc-path）
-//     ⇒ QQ 消息尾部自动附「拍板依据」链接（手机可直接打开 hub 只读视图；缺省附列表页）
+//   ★ 方式2d（2026-11-27 口径变更，覆盖旧「方式2 缺省自动附阶段文档」）：
+//     --basis "<一段话>"      ⇒ QQ 消息尾部内联「拍板依据」文本（短依据首选，手机直接可读，无需点链接）
+//     --docPath "<迭代ID>/<文档>.md"（相对 docs/iterations，也可写 --doc-path）
+//                              ⇒ 附「拍板依据」精确页链接（长文/对照表；文件须真实存在，非法会被服务记 [DOCPATH REJECT]）
+//     ★ 缺省**不再**自动附当前阶段文档 —— 依据必须与本事项相关；与迭代无关的事项用 --basis，
+//       或先在 docs/iterations/_adhoc/ 写一份依据 md 再用 --docPath 指向它（见该目录 README）。
+//     ★ 二者可并存（先文本、后链接）；都不给 ⇒ 消息不出现依据段。
 //   ★ 等待（2026-10-19 TOOL-QQWAIT 上线；★ 2026-10-26 改**默认等待**）：
 //     登记后**同一进程内**轮询答案文件，命中即输出答案 JSON
 //        · 构成授权（confirm / choice / text）⇒ exit 0
@@ -174,7 +179,8 @@ function parseArgs() {
     else if (k === '--options') a.options = argv[++i];       // ★ FIX-31：`A=label;B=label;…`
     else if (k === '--recommend') a.recommend = argv[++i];   // ★ FIX-31：推荐项键（须在 --options 内）
     else if (k === '--session') a.session = argv[++i];       // ★ session-hub v2：显式关联会话 id（如 hub 的 s-xxx）
-    else if (k === '--docPath' || k === '--doc-path') a.docPath = argv[++i]; // ★ 方式2：拍板依据文档（相对 docs/iterations，如 "2026-10-06-001/03-技术方案.md"；非法/缺省 ⇒ QQ 消息附列表页链接）
+    else if (k === '--basis') a.basis = argv[++i];                            // ★ 方式2d：内联拍板依据文本（多行用 \n；缺省不渲染）
+    else if (k === '--docPath' || k === '--doc-path') a.docPath = argv[++i]; // ★ 方式2/2d：拍板依据文档（相对 docs/iterations，如 "2026-10-06-001/03-技术方案.md" 或 "_adhoc/x.md"；非法 ⇒ 服务记日志并丢弃）
     else if (k === '--wait') {                                                   // ★ 显式指定等待（默认已等待，仅用于改秒数）
       a.wait = true;
       const nx = argv[i + 1];
@@ -207,6 +213,8 @@ if (!a.prompt) {
   console.error('Usage: node ask.js --prompt "..." [--kind ask] [--timeoutSec 1800] [--json] [--handoff --handoffPrompt "..."]');
   console.error('       node ask.js --prompt "问题" --options "A=方案一;B=方案二" [--recommend A]');
   console.error('       node ask.js --prompt "问题" --wait [秒]        # 默认已等待（缺省 300）；本参数只用于改秒数');
+  console.error('       node ask.js --prompt "问题" --basis "拍板依据一句话"   # ★ 方式2d 内联依据（缺省不再自动附阶段文档）');
+  console.error('       node ask.js --prompt "问题" --docPath "_adhoc/2026-11-27-xxx.md"  # 精确页（相对 docs/iterations）');
   process.exit(1);
 }
 // ★★ TOOL-QQWAIT-2（2026-10-28 · 第 6 例空转后）：`--no-wait` 删除 —— **恒 exit 1、不登记**。
@@ -248,7 +256,8 @@ const body = JSON.stringify({
   options: OPTIONS,                                        // ★ FIX-31
   recommend: RECOMMEND,                                    // ★ FIX-31
   session: a.session || '',                                // ★ session-hub v2：显式 session 优先于服务端兜底（/request 仅在缺失时补 WATCH.lastConv）
-  docPath: a.docPath || '',                                // ★ 方式2：拍板依据文档链接（服务端校验 + 渲染到 QQ 消息尾部）
+  basis: a.basis || '',                                    // ★ 方式2d：内联拍板依据文本（服务端截 1200 字 + 渲染到消息尾部）
+  docPath: a.docPath || '',                                // ★ 方式2d：拍板依据文档链接（服务端校验 + 渲染到 QQ 消息尾部）
 });
 
 const req = http.request({

@@ -1149,7 +1149,9 @@ function watchLoop() {
           const id = registerRequest(buildIdlePrompt(idleSec, sess, idleOpenIds), '', 0, 0, 'idle',
             { handoff: WATCH.autoHandoff, handoffPrompt: WATCH.handoffPrompt, handoffBrief: WATCH.handoffBrief,
               session: sess, nextHint: buildNextHint(),
-              docPath: buildPhaseDocPath() });   // ★ 方式2b（2026-10-07）：静置邀请自动附「当前阶段文档」链接（落空 ⇒ '' 回退列表页）
+              docPath: buildPhaseDocPath() });   // ★ 方式2b（2026-10-07）→ 方式2d（2026-11-27）：静置邀请题面本身即「推进本迭代」，
+                                                 //   阶段文档确为其上下文 ⇒ 保留自动推断（全仓仅剩本处 + continue-iteration 两个显式入口）
+                                                 //   渲染标签为「当前阶段上下文」而非「拍板依据」（见 renderRequestText）
           if (id) WATCH.lastIdleInviteAt = Date.now();   // ★ FIX-36：全局最小间隔基准（id=0 ⇒ 被静默闸拦下，不占基准）
           log('PUSH(QUEUE): idle ' + idleSec + 's → #' + id + (WATCH.autoHandoff ? ' [handoff]' : '')
             + ' session=' + path.basename(sess).slice(0, 8));
@@ -1215,6 +1217,9 @@ const KIND_LABEL = {
   'new-iteration': '开新迭代·需确认',      // ★ TOOL-QQNEWITER
   'continue-iteration': '继续迭代·需确认',  // ★ TOOL-QQCONT
 };
+// ★ 方式2d（2026-11-27）：迭代推进类 kind —— 题面即「推进本迭代」，阶段文档属其上下文（标签「当前阶段上下文」）。
+//   其余 kind 的 docPath 一律视为「拍板依据」（由发起方显式给出，缺省为空）。
+const ITER_CTX_KINDS = { idle: true, 'continue-iteration': true };
 const CHOICE_MARK = { A: '🅰', B: '🅱', C: '🅲', D: '🅳', E: '🅴', F: '🅵', G: '🅶', H: '🅷' };
 function choiceMark(k) { return CHOICE_MARK[String(k || '').toUpperCase()] || '▪'; }
 /** ★ FIX-31：选项清洗 —— 仅保留单字母 A~Z 键 + label（截 80 字），去重 */
@@ -1267,11 +1272,21 @@ function normalizeDocPath(p) {
 /** 链接配置：daemon.config.json → docLink{baseUrl,key} 显式覆盖 > hub.config.json → doc{publicUrl,key} 单源缺省 > null（不附链接） */
 function readDocLinkCfg() {
   const o = (cfg && cfg.docLink) || {};
-  if (o.baseUrl) return { baseUrl: String(o.baseUrl), key: String(o.key || '') };
+  // ★ 2026-11-18 多项目 hub：显式段优先（baseUrl + key + projectId）
+  if (o.baseUrl) return { baseUrl: String(o.baseUrl), key: String(o.key || ''), projectId: String(o.projectId || '') };
   try {
     const hub = JSON.parse(fs.readFileSync(path.join(PROJ_ROOT, 'tools', 'session-hub', 'hub.config.json'), 'utf8'));
+    // 新 schema（projects[]）：按 root 匹配本项目；旧 schema（doc）保留兼容
+    const list = Array.isArray(hub && hub.projects) ? hub.projects : [];
+    const norm = (x) => String(x || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const mine = list.find((p) => p && norm(p.root) === norm(PROJ_ROOT))
+      || list.find((p) => p && String(p.id) === String(hub.default || ''))
+      || null;
+    if (mine && mine.doc && mine.doc.publicUrl) {
+      return { baseUrl: String(mine.doc.publicUrl), key: String(mine.doc.key || ''), projectId: String(mine.id || '') };
+    }
     const d = (hub && hub.doc) || {};
-    if (d.publicUrl) return { baseUrl: String(d.publicUrl), key: String(d.key || '') };
+    if (d.publicUrl) return { baseUrl: String(d.publicUrl), key: String(d.key || ''), projectId: '' };
   } catch (e) { /* session-hub 缺席（其他项目分发）⇒ fail-open 不附链接，同 gate-check existsSync 模式 */ }
   return null;
 }
@@ -1280,8 +1295,10 @@ function buildDocLink(docPath) {
   const c = readDocLinkCfg();
   if (!c || !c.baseUrl) return '';
   const base = c.baseUrl.replace(/\/+$/, '');
-  if (docPath) return base + '/doc?path=' + encodeURIComponent(docPath) + (c.key ? '&key=' + encodeURIComponent(c.key) : '');
-  return base + '/doc/list' + (c.key ? '?key=' + encodeURIComponent(c.key) : '');
+  // ★ 多项目：多项目 hub 下必须带 /p/<id>，否则落到缺省项目（0010）的文档视图
+  const pre = c.projectId ? '/p/' + encodeURIComponent(c.projectId) : '';
+  if (docPath) return base + pre + '/doc?path=' + encodeURIComponent(docPath) + (c.key ? '&key=' + encodeURIComponent(c.key) : '');
+  return base + pre + '/doc/list' + (c.key ? '?key=' + encodeURIComponent(c.key) : '');
 }
 /**
  * ★ 方式2b（2026-10-07）：静置邀请自动推断「当前阶段文档」。
@@ -1321,11 +1338,12 @@ function buildPhaseDocPath() {
   } catch (e) { return ''; }
 }
 /**
- * ★ 修 R2（2026-10-07）：登记入口统一的 docPath 解析链 —— 显式指定 → 阶段文档（惰性求值）→ ''（列表页）。
- *   缺口（实测 2026-10-07 #3 立项拍板）：buildPhaseDocPath 原先只在 idle 静置邀请登记处调用，
- *   ask.js 手登记（decision/ask 类）漏传 --docPath ⇒ 恒回退列表页，而立项期列表页可能标不出当前迭代（见 server.js 修 R1）。
- *   语义：显式值先过 normalizeDocPath（非法/不存在 ⇒ 视同缺省）；phaseDocFn 仅在缺省时调用（零冗余 IO）；
- *   出口再过一次 normalizeDocPath 统一校验；任何异常 fail-open 到 ''。可注入 phaseDocFn ⇒ 离线自测零文件依赖。
+ * ★ 方式2d（2026-11-27）：docPath 解析退化为「显式值 + 合法性校验」。
+ *   旧行为（修 R2 · 2026-10-07）是「显式 → 阶段文档（惰性兜底）→ ''」，导致迭代窗口期内**任何**登记
+ *   （含与迭代无关的门禁/工具链事项）都被自动挂上当前阶段文档，依据与实际决策材料不符（用户实测 #1 开闸请求）。
+ *   ⇒ 自动兜底已废：调用方必须显式传（registerRequest 只传 o.docPath）。
+ *   参数 phaseDocFn 保留（向后兼容既有离线自测用例；生产路径不再传）—— 传入时仍作为缺省兜底使用。
+ *   语义：显式值先过 normalizeDocPath（非法/不存在 ⇒ ''）；任何异常 fail-open 到 ''。
  */
 function resolveDocPath(explicit, phaseDocFn) {
   const p = normalizeDocPath(explicit);
@@ -1438,14 +1456,23 @@ function renderRequestText(rec) {
   for (const r of R) L.push(r);
   const t = timeoutLabel(rec.timeoutMs);
   if (t) L.push('⏳ ' + t + '内有效，超时自动取消');
-  // ★ 方式2 + 修 R3（2026-10-07 用户口径）：仅当有精确页（docPath 非空）才附链接；
-  //   无依据文档（立项期/阶段无产出）⇒ 整段省略 —— 原列表页兜底已废（此时列表页无当前迭代内容可看，
-  //   且「（列表页·★当前迭代）」承诺与实况不符，用户实测 #2 明确要求不带）。
-  //   sleep/shutdown 为本机操作与迭代文档无关，同样不附。
+  // ★ 方式2d（2026-11-27 用户口径）：依据来源 = 事项自身上下文，不再按当前阶段自动推断。
+  //   ① basis 内联文本（短依据直接可读，不必点链接）② docPath 精确页（长文/对照表）
+  //   二者可并存；都没有 ⇒ 整段省略（不附链接、不附列表页）。
+  //   例外：迭代推进类（idle / continue-iteration）的 docPath 标签为「当前阶段上下文」（非"拍板依据"）。
+  //   sleep/shutdown 为本机操作与文档无关，不附。
+  if (rec.basis) {
+    const bl = String(rec.basis).split(/\r?\n/);
+    L.push('📄 拍板依据：' + (bl[0] || ''));
+    for (const ln of bl.slice(1)) L.push('   ' + ln);
+  }
   if (rec.kind !== 'sleep' && rec.kind !== 'shutdown' && rec.docPath) {
     const docUrl = buildDocLink(rec.docPath);
     if (docUrl) {
-      L.push('📄 拍板依据：' + docUrl);
+      // 与 basis 并存时改前缀，避免两行同叫「拍板依据」（一文本一链接）读起来重复
+      const docLabel = ITER_CTX_KINDS[rec.kind] ? '🧭 当前阶段上下文：'
+        : (rec.basis ? '📄 依据文档：' : '📄 拍板依据：');
+      L.push(docLabel + docUrl);
       L.push('（QQ 内若打不开 → 复制链接到系统浏览器打开）');
     }
   }
@@ -1504,6 +1531,11 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
     if (ok) handoffFileSafe = raw;
     else log('[HANDOFF FILE REJECT] 非法 handoffFile（须在 ' + hlDir + '/ 内）：' + raw.slice(0, 120));
   }
+  // ★ 方式2d（2026-11-27）：显式 docPath 非法/不存在时原先静默作废（依据凭空消失、排查无迹）⇒ 补告警日志。
+  if (o.docPath && !normalizeDocPath(o.docPath)) {
+    log('[DOCPATH REJECT] 显式拍板依据非法或不存在（须为 docs/iterations 下 .md/.txt）：'
+      + String(o.docPath).replace(/\s+/g, ' ').slice(0, 160));
+  }
   const rec = { id, kind: kind || '', prompt: prompt || '', command: command || '', handoff: !!o.handoff,
     handoffFile: handoffFileSafe, handoffPrompt: o.handoffPrompt || '',
     session: o.session || '',                                  // ★ FIX-17b：来源会话（按会话去重 / 审计定位）
@@ -1516,7 +1548,12 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
     timeoutMs: t,                                              // ★ FIX-30：供渲染「有效期」
     delaySec: Number(o.delaySec || 0),                         // ★ FIX-37：关机类倒计时（消息预告 + 执行回执用）
     wakeAtMs: Number(o.wakeAtMs || 0),                         // ★ FIX-38：待机类「计划唤醒」时刻（ms）
-    docPath: resolveDocPath(o.docPath, buildPhaseDocPath),     // ★ 方式2 + 修 R2：显式 → 阶段文档（惰性）→ ''（渲染端回退列表页）
+    // ★ 方式2d（2026-11-27 用户口径）：缺省**不再**自动回填当前阶段文档 ——
+    //   与迭代无关的事项（门禁/工具链）或依据另有所指的事项，自动挂阶段文档会造成"依据错乱"。
+    //   依据一律由发起方显式给：--basis 内联文本 / --docPath 精确页；都没有 ⇒ 不渲染该段。
+    //   唯一自动推断入口 = 迭代推进类（idle 静置邀请 / continue-iteration），在各自登记处显式传 buildPhaseDocPath()。
+    docPath: resolveDocPath(o.docPath),                        // ★ 方式2d：显式 → ''（不再惰性兜底阶段文档）
+    basis: String(o.basis || '').slice(0, 1200),               // ★ 方式2d：内联拍板依据（与 docPath 可并存；空 ⇒ 不渲染）
     originPrompt: '',                                          // ★ FIX-31：接管时保留原题面（doFreeReply/doChoice 填充）
     replyLabel: '',                                            // ★ FIX-31：接管文件里的「你的回复」（取代硬编码）
     createdAt: Date.now(), status: 'pending', timer: null };
@@ -3003,7 +3040,7 @@ function startHttp() {
             + '<body style="font-family:Consolas,monospace;margin:24px">'
             + '<h3>/status 状态页已下线</h3>'
             + '<p>监控界面已迁移至 session-hub（<code>' + hubUrl + '</code>），但 hub 当前未运行。</p>'
-            + '<p>启动：<code>tools/session-hub/start-hub.ps1</code>（开机自启由 Startup 快捷方式 CodeBuddySessionHub.lnk 拉起）。</p>'
+            + '<p>启动：<code>%LOCALAPPDATA%\\codebuddy-hub\\start-hub.ps1</code>（开机自启由 Startup 快捷方式 CodeBuddySessionHub.lnk 拉起）。</p>'
             + '<p>机器接口仍可用：<a href="/health">/health</a> · <a href="/pending">/pending</a></p>'
             + '</body></html>');
         }
@@ -3824,7 +3861,9 @@ function doContinueIterationRequest(content, arg) {
         + '⚠️ 确认后将启动 CLI 接管会话（Web UI 可视化）继续推进该迭代；登记后若该迭代被推进、'
         + 'ACTIVE 变化、或已有接管在跑 ⇒ 确认会被安全闸拒绝（本项即消费、不派发）。',
       '', 0, win * 1000, 'continue-iteration',
-      { handoff: true, handoffPrompt: hp, handoffBrief: brief, session: '', iterId: active1, model: ma.model });
+      // ★ 方式2d（2026-11-27）：迭代推进类 ⇒ 显式附「当前阶段上下文」（原靠 resolveDocPath 缺省兜底，缺省已废）
+      { handoff: true, handoffPrompt: hp, handoffBrief: brief, session: '', iterId: active1, model: ma.model,
+        docPath: buildPhaseDocPath() });
     const rec = pending.get(id) || {};
     log('[CONT #' + id + '] 登记：iter=' + active1 + ' · model=' + (ma.model || '(默认)')
       + ' · 清单来源=' + (ma.model ? ml.source : 'n/a') + ' · window=' + win + 's'
