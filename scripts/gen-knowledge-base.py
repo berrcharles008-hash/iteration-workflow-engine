@@ -6,7 +6,7 @@ Scans existing project code directories into three knowledge layers:
   L2: Module-level Wiki (file list + symbol index + business placeholder)
   L3: Glossary (code naming reverse-lookup)
 
-Output directory: docs/knowledge-base/ (separated from frozen requirements/)
+Output directory: docs/knowledge-base/ (separated from frozen docs/requirements/)
 
 Usage:
   python gen-knowledge-base.py                    # Generate all (L1->L2->L3)

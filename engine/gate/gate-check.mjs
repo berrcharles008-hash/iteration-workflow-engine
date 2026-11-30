@@ -28,12 +28,12 @@
  *           ｜ GATE-5（2026-09-23）META_WRITE_EXEMPT 增「外置项目记忆」模式
  *              （~/{IDE}/projects/<slug>/memory/**；删除豁免同口径；与 FIX-11 同层）
  *           ｜ GATE-7（2026-09-27 用户批准）豁免表对齐实际产出，消合法写入误拦：
- *              ① 05 阶段放行 requirements/*.md（规格回写）+ docs/knowledge-base/；
+ *              ① 05 阶段放行 docs/requirements/*.md（规格回写）+ docs/knowledge-base/；
  *              ② 06 阶段放行 project/lessons-learned.md（模式沉淀提前至 06）；
- *              ③ 无活跃迭代（none）放行纯文档路径 docs/iterations/ · requirements|feasibility 的 .md
+ *              ③ 无活跃迭代（none）放行纯文档路径 docs/iterations/ · docs/requirements 的 .md
  *                （立项前需求登记；业务代码仍然全拦）。
  *              依据：2026-09-14~09-27 gate-audit.log 实测 BLOCK 317 次，05 占 81 次，
- *              其中 requirements/*.md 22 次 + knowledge-base 33 次均为合法产出。
+ *              其中 docs/requirements/*.md 22 次 + knowledge-base 33 次均为合法产出。
  *           ｜ GATE-A（2026-10-01 用户拍板「方案 A」）只读命令误拦收口（回归 SSOT §一 FIX-25 口径）：
  *              ① `powershell|pwsh -Command|-c "…"` / `cmd /c "…"` **整条剥壳**后再判（最多 3 层；
  *                 解析不出即放弃 ⇒ fail-closed）—— 消除「宿主本就在 PowerShell 里跑」的包装误判；
@@ -360,28 +360,28 @@ const EXEMPT_PATHS_MD_ONLY = EXEMPT_RESOLUTION.tables.exemptPathsMdOnly;
  * 导致每次归档都需人工开逃生口（2026-09-17 实证：06/07 各需开闸一次）。
  *
  * 最小授权（仅文档路径，绝不含业务代码；★ GATE-7 2026-09-27 对齐实际产出）：
- *   01/03 → requirements/*.md（★ 2026-11-24 R-5：立项/方案阶段即改需求台账与需求记录，
+ *   01/03 → docs/requirements/*.md（★ 2026-11-24 R-5：立项/方案阶段即改需求台账与需求记录，
  *           台账是权威源；只放 .md，非 md 与 02 阶段仍拦）
- *   05 → docs/iterations/ · docs/knowledge-base/ · requirements/*.md   （测试报告/知识库刷新/规格回写）
- *   06 → docs/iterations/ · docs/knowledge-base/ · requirements|feasibility 的 .md
+ *   05 → docs/iterations/ · docs/knowledge-base/ · docs/requirements/*.md   （测试报告/知识库刷新/规格回写）
+ *   06 → docs/iterations/ · docs/knowledge-base/ · docs/requirements 的 .md
  *        · project/lessons-learned.md
  *        （上线记录 / 知识库刷新 / spec 活文档回写 / 模式沉淀；★ mdDirs 限 .md，不放行同目录其它文件）
  *   07 → docs/iterations/ · project/lessons-learned.md             （回顾报告 / 模式沉淀）
- *   NONE → docs/iterations/ · requirements|feasibility 的 .md      （立项前需求登记 / 迭代文档预写）
+ *   NONE → docs/iterations/ · docs/requirements 的 .md      （立项前需求登记 / 迭代文档预写）
  *
  * 明确仍拦（fail-closed）：00 全部、none 态的 knowledge-base 与业务区（back-end/ front-end/ sql/ …）、
- * 02 的 requirements/ 全部、requirements 非 .md 文件（全阶段）、07 的 project/ 其它文件、以及所有 Bash 命令。
+ * 02 的 docs/requirements/ 全部、docs/requirements 非 .md 文件（全阶段）、07 的 project/ 其它文件、以及所有 Bash 命令。
  */
 // ★ 2026-10-24（G01）：数据迁至 exempt-tables.mjs 的 stageExempt（保序、逐字节等价，见附录 E-3）。
 // 下面历史依据保留 —— 它解释「为什么这样放行」，与数据存放位置无关。
-// ★ GATE-7（2026-09-27）：05 增 knowledge-base（测试期知识库刷新）与 requirements/*.md
-//   （走查/测试期的规格回写）—— 实测 05 期误拦 requirements md 22 次、KB 33+ 次。
+// ★ GATE-7（2026-09-27）：05 增 knowledge-base（测试期知识库刷新）与 docs/requirements/*.md
+//   （走查/测试期的规格回写）—— 实测 05 期误拦 docs/requirements md 22 次、KB 33+ 次。
 // ★ GATE-7：模式沉淀自 06 开始（实测 06 期 lessons-learned 被拦；07 原已放行）。
 // ★ FIX-16（2026-09-17）：07 回顾的「模式沉淀」为强制本职动作（phase-07 step-3/step-5，
 //   AP-1/AP-4 明禁"仅报告声称"）⇒ 放行写 project/lessons-learned.md；
 //   判定走 files 精确后缀（自动跨 IDE 前缀），不放行 project/ 下其它文件。
 // ★ GATE-7（2026-09-27）：无活跃迭代期的纯文档放行 —— 立项前需求登记
-//   （实测 requirements/待排期需求登记.md 被拦 2 次）与迭代文档预写；
+//   （实测 docs/requirements/待排期需求登记.md 被拦 2 次）与迭代文档预写；
 //   业务代码 / docs 其它子目录 / knowledge-base 在 none 态仍然全拦（fail-closed）。
 // ★ FIX-45（2026-10-11）：增 runtime 立项文件豁免 —— 死锁实证：headless 立项必须先写
 //   runtime/ACTIVE + runtime/<迭代ID>.state.yaml，而 none 态不放行任何 runtime/ 写入
@@ -1692,7 +1692,7 @@ async function gateCheck(fsPath, cmdCtx) {
       `本次尝试: ${fsPath}`,                       // ★ FIX-11：拦截留痕带目标，便于回溯
       ...alphaLines,
       '',
-      `none 态仅放行纯文档: ${ITER_DOCS_DIR} · requirements/*.md · feasibility/*.md`,
+      `none 态仅放行纯文档: ${ITER_DOCS_DIR} · docs/requirements/*.md`,
       '（★ FIX-45：立项写入 runtime/ACTIVE 与 runtime/*.state.yaml 亦放行）',
       '业务代码修改请先创建新迭代（开始迭代 / 进入01阶段）。'
     );
@@ -1753,7 +1753,7 @@ async function gateCheck(fsPath, cmdCtx) {
   }
 
   // ★ FIX-12②（2026-09-17）：05/06/07 阶段化文档豁免（本职产出放行 + STAGE_ALLOW 审计留痕）。
-  //   ★ 2026-11-24（R-5）：01/03 亦走本表（仅 `requirements/*.md`，见 exempt-tables 的 mdDirs）。
+  //   ★ 2026-11-24（R-5）：01/03 亦走本表（仅 `docs/requirements/*.md`，见 exempt-tables 的 mdDirs）。
   //   置于 01-03 分支之前：各阶段键互斥，无重叠风险；未命中者继续走下方各分支（fail-closed）。
   const stagePattern = matchStageExempt(currentPhase, fsPath);
   if (stagePattern) {
@@ -1778,7 +1778,7 @@ async function gateCheck(fsPath, cmdCtx) {
           process.exit(0);
         }
       }
-      // ★ E-6（2026-10-02 · R-14）：仅 .md 的放行目录（`requirements/iteration-context/`）
+      // ★ E-6（2026-10-02 · R-14）：仅 .md 的放行目录（`docs/requirements/iteration-context/`）
       if (/\.md$/i.test(fsPath)) {
         for (const pattern of EXEMPT_PATHS_MD_ONLY) {
           if (fsPath.startsWith(pattern) || fsPath.includes('/' + pattern)) {
@@ -1808,7 +1808,7 @@ async function gateCheck(fsPath, cmdCtx) {
       '',
       '允许写入的目录:',
       `  ${ITER_DOCS_DIR.padEnd(24, ' ')}— 迭代文档（需求/评审/方案）`,
-      '  requirements/*.md         — 需求台账 / 需求记录（仅 .md；01/03 阶段）',
+      '  docs/requirements/*.md    — 需求台账 / 需求记录（仅 .md；01/03 阶段）',
       '  {IDE}/skills/.../         — Skill 自身文件',
       '  {IDE}/memory/             — 工作记忆',
       '',

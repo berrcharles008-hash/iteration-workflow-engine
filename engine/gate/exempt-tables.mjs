@@ -32,9 +32,6 @@ export const SELF_REF_DIRS = [
 /** 工作记忆目录（常量 2）—— 元层写入，与阶段/项目无关 */
 export const MEMORY_DIRS = ['.codebuddy/memory/', '.claude/memory/'];
 
-/** 可行性目录（常量 1）—— manifest 至今无 `feasibility_dir` 键（R3 决议：不新增键） */
-export const FEASIBILITY_DIR = 'feasibility/';
-
 /**
  * 旧 headless 身份变量名 —— **唯一保留的项目字面量**，登记在 A10_ALLOW #1。
  * 兼容期一版（D3 决议）；删除前置 = 项目侧 `tools/qqbot` 双投递。
@@ -49,7 +46,7 @@ const RUNTIME_FILES = ['ACTIVE', '*.state.yaml'];
 export const DEFAULTS = {
   docs_iterations: 'docs/iterations',
   kb_dir: 'docs/knowledge-base',
-  specs_dir: 'requirements',
+  specs_dir: 'docs/requirements',
 };
 
 /**
@@ -64,22 +61,22 @@ const rawLiteral = {
     '.codebuddy/memory/',
     '.claude/memory/',
   ],
-  exemptPathsMdOnly: ['requirements/iteration-context/'],
+  exemptPathsMdOnly: ['docs/requirements/iteration-context/'],
   stageExempt: {
-    // ★ 2026-11-24（R-5 决议 · 台账是权威源）：01/03 允许写 `requirements/*.md`（立项即改台账，
+    // ★ 2026-11-24（R-5 决议 · 台账是权威源）：01/03 允许写 `docs/requirements/*.md`（立项即改台账，
     //   否则台账滞后 4 个阶段）。★ 只放 `.md`，不给 `dirs` ⇒ 非 md 仍拦（02/07 亦未加，守卫不变）。
-    '01': { mdDirs: ['requirements/'] },
-    '03': { mdDirs: ['requirements/'] },
-    '05': { dirs: ['docs/iterations/', 'docs/knowledge-base/'], mdDirs: ['requirements/'] },
+    '01': { mdDirs: ['docs/requirements/'] },
+    '03': { mdDirs: ['docs/requirements/'] },
+    '05': { dirs: ['docs/iterations/', 'docs/knowledge-base/'], mdDirs: ['docs/requirements/'] },
     '06': {
       dirs: ['docs/iterations/', 'docs/knowledge-base/'],
-      mdDirs: ['requirements/', 'feasibility/'],
+      mdDirs: ['docs/requirements/'],
       files: [...STAGE_FILES],
     },
     '07': { dirs: ['docs/iterations/'], files: [...STAGE_FILES] },
     NONE: {
       dirs: ['docs/iterations/'],
-      mdDirs: ['requirements/', 'feasibility/'],
+      mdDirs: ['docs/requirements/'],
       runtimeFiles: [...RUNTIME_FILES],
     },
   },
@@ -120,9 +117,9 @@ export function deriveExemptTables(cfg) {
       '01': { mdDirs: [specs] },
       '03': { mdDirs: [specs] },
       '05': { dirs: [docs, kb], mdDirs: [specs] },
-      '06': { dirs: [docs, kb], mdDirs: [specs, FEASIBILITY_DIR], files: [...STAGE_FILES] },
+      '06': { dirs: [docs, kb], mdDirs: [specs], files: [...STAGE_FILES] },
       '07': { dirs: [docs], files: [...STAGE_FILES] },
-      NONE: { dirs: [docs], mdDirs: [specs, FEASIBILITY_DIR], runtimeFiles: [...RUNTIME_FILES] },
+      NONE: { dirs: [docs], mdDirs: [specs], runtimeFiles: [...RUNTIME_FILES] },
     },
   };
 }

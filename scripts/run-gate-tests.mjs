@@ -508,41 +508,60 @@ const TESTS = [
   );
 }
 
-// ── ST：01/03 阶段 `requirements/*.md` 放行面（R-5 · 2026-11-24 · 迭代 2026-11-24-002）──
+// ── ST：01/03 阶段 `docs/requirements/*.md` 放行面（R-5 · 2026-11-24 · 迭代 2026-11-24-002）──
 //   背景：需求台账是权威源 ⇒ 01/03 立项当时就要能改台账，原实现要等 4 个阶段（05 才放行）。
 //   放行面**只 `.md`**（`exempt-tables.mjs` 的 `mdDirs`，且不给 `dirs`）⇒ 非 md 仍拦；
 //   02 / 07 两侧均未加表 ⇒ 本组含两条**守卫断言**（防放行面外溢，属反造假断言，同一改动内配套）。
 //   ★ 禁用「04 阶段仍拦」做断言：04 在无 dispatch_whitelist 时无条件放行，断言必假红。
+//   ★ 2026-11-26 文档目录统一：requirements/ → docs/requirements/（改 5 条路径 + 新增 3 条对证）。
 {
   TESTS.push(
-    { // ST-01-A：01 期写 requirements 台账 ⇒ 放行（走阶段豁免，记 STAGE_ALLOW）
-      id: 'ST-01-A', name: '01阶段 写 requirements/台账.md → 放行(STAGE_ALLOW)',
+    { // ST-01-A：01 期写 docs/requirements 台账 ⇒ 放行（走阶段豁免，记 STAGE_ALLOW）
+      id: 'ST-01-A', name: '01阶段 写 docs/requirements/台账.md → 放行(STAGE_ALLOW)',
       phase: '01', active: true,
-      tool: 'write_to_file', file: 'requirements/ST-01-A.md',
+      tool: 'write_to_file', file: 'docs/requirements/ST-01-A.md',
       expectExit: 0, expectBlock: false
     },
     { // ST-01-B：同目录 .cs ⇒ 仍拦（放行面 mdDirs 只认 .md）
-      id: 'ST-01-B', name: '01阶段 写 requirements/台账.cs → 拦截(.md 限定)',
+      id: 'ST-01-B', name: '01阶段 写 docs/requirements/台账.cs → 拦截(.md 限定)',
       phase: '01', active: true,
-      tool: 'write_to_file', file: 'requirements/ST-01-B.cs',
+      tool: 'write_to_file', file: 'docs/requirements/ST-01-B.cs',
       expectExit: 2, expectBlock: true
     },
-    { // ST-03-A：03 期写 requirements ⇒ 放行（02 评审期的台账回归写）
-      id: 'ST-03-A', name: '03阶段 写 requirements/方案.md → 放行',
+    { // ST-03-A：03 期写 docs/requirements ⇒ 放行（02 评审期的台账回归写）
+      id: 'ST-03-A', name: '03阶段 写 docs/requirements/方案.md → 放行',
       phase: '03', active: true,
-      tool: 'write_to_file', file: 'requirements/ST-03-A.md',
+      tool: 'write_to_file', file: 'docs/requirements/ST-03-A.md',
       expectExit: 0, expectBlock: false
     },
     { // ST-02-A：02 期未加表 ⇒ 仍拦（守卫：防「顺手也放 02」的越权）
-      id: 'ST-02-A', name: '02阶段 写 requirements/台账.md → 仍拦截(未加表·守卫)',
+      id: 'ST-02-A', name: '02阶段 写 docs/requirements/台账.md → 仍拦截(未加表·守卫)',
       phase: '02', active: true,
-      tool: 'write_to_file', file: 'requirements/ST-02-A.md',
+      tool: 'write_to_file', file: 'docs/requirements/ST-02-A.md',
       expectExit: 2, expectBlock: true
     },
     { // ST-07-A：07 的表无 mdDirs ⇒ 仍拦（守卫：阶段清单补文档不等于放行）
-      id: 'ST-07-A', name: '07阶段 写 requirements/台账.md → 仍拦截(07 表无 mdDirs)',
+      id: 'ST-07-A', name: '07阶段 写 docs/requirements/台账.md → 仍拦截(07 表无 mdDirs)',
       phase: '07', active: true,
-      tool: 'write_to_file', file: 'requirements/ST-07-A.md',
+      tool: 'write_to_file', file: 'docs/requirements/ST-07-A.md',
+      expectExit: 2, expectBlock: true
+    },
+    { // ST-04-A：04 写 docs/requirements 台账 ⇒ 放行（对证：04 无条件放行，新路径不受 mdDirs 约束）
+      id: 'ST-04-A', name: '04阶段 写 docs/requirements/台账.md → 放行(04 无条件放行)',
+      phase: '04', active: true,
+      tool: 'write_to_file', file: 'docs/requirements/ST-04-A.md',
+      expectExit: 0, expectBlock: false
+    },
+    { // ST-01-C：01 写旧路径 requirements ⇒ 仍拦（对证：旧路径已从豁免表移除，迁移彻底）
+      id: 'ST-01-C', name: '01阶段 写 requirements/台账.md(旧路径) → 拦截(旧路径已失效)',
+      phase: '01', active: true,
+      tool: 'write_to_file', file: 'requirements/ST-01-C.md',
+      expectExit: 2, expectBlock: true
+    },
+    { // ST-01-D：01 写旧路径 requirements .cs ⇒ 仍拦（对证：旧路径非 md 同样失效）
+      id: 'ST-01-D', name: '01阶段 写 requirements/台账.cs(旧路径) → 拦截(旧路径已失效)',
+      phase: '01', active: true,
+      tool: 'write_to_file', file: 'requirements/ST-01-D.cs',
       expectExit: 2, expectBlock: true
     }
   );

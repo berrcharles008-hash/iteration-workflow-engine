@@ -101,7 +101,7 @@ Agent 准备修改文件
 ```
 
 > ★ **FIX-11（2026-09-16）**：上述决策树**不适用** `{IDE}/memory/` 工作记忆写入/维护（与迭代状态无关、任何阶段放行；范围严格限定 memory/，不含 temp/hooks/skills）—— 规则与实现见 §四 门禁豁免 FIX-11 条目（实现 = `engine/gate/gate-check.mjs` 的元层写入豁免判定）。
-> ★ **FIX-12②（2026-09-17 · 01/03 于 2026-11-24 扩充）**：01/03（仅 `requirements/*.md`）与 05/06/07 阶段的「本职文档产出」按阶段化豁免表放行（业务代码与命令仍拦）—— 规则与实现见 §四 门禁豁免 FIX-12② 条目（阶段豁免判定；排除 Bash 伪路径 `[CMD] …`，放行写 `STAGE_ALLOW` 审计）。
+> ★ **FIX-12②（2026-09-17 · 01/03 于 2026-11-24 扩充）**：01/03（仅 `docs/requirements/*.md`）与 05/06/07 阶段的「本职文档产出」按阶段化豁免表放行（业务代码与命令仍拦）—— 规则与实现见 §四 门禁豁免 FIX-12② 条目（阶段豁免判定；排除 Bash 伪路径 `[CMD] …`，放行写 `STAGE_ALLOW` 审计）。
 > ★ **FIX-16（2026-09-17）**：07 阶段另放行写 `project/lessons-learned.md`（模式库；`project/` 其它文件仍拦）—— 规则与实现见 §四 门禁豁免 FIX-16 条目（`STAGE_EXEMPT_PATHS['07'].files`，**精确后缀匹配、自动跨 IDE 前缀**）。
 >
 > ★ **G01 真值源派生（2026-10-24 迭代 `2026-10-24-001` · 批次 1A）**：三张豁免表的**数据**已迁至
@@ -750,14 +750,14 @@ Agent 准备修改 current_phase（M → M+1），且 M 阶段存在 `mandatory:
 - ★ **01/03 与 05/06/07 阶段的「本职文档产出」**（FIX-12② · 2026-09-17；01/03 于 2026-11-24 扩充）—— **阶段化最小授权**：
   原实现仅在 01-03 分支做 `EXEMPT_PATHS` 判定，05/06/07 走裸 block，与本节「创建迭代文档目录和文档文件」矛盾
   （实证：06/07 每次归档均需人工开逃生口）。现按阶段放行 ——
-  **01/03** → `requirements/**/*.md`（R-5 决议：立项/方案阶段即改需求台账与需求记录，台账是权威源）—— ★ 仅 `.md`；
+  **01/03** → `docs/requirements/**/*.md`（R-5 决议：立项/方案阶段即改需求台账与需求记录，台账是权威源）—— ★ 仅 `.md`；
   **05** → `docs/iterations/`（测试报告）；
-  **06** → `docs/iterations/` · `docs/knowledge-base/` · `requirements/**/*.md` · `feasibility/**/*.md`
+  **06** → `docs/iterations/` · `docs/knowledge-base/` · `docs/requirements/**/*.md`
   （上线记录 / 知识库刷新 / **spec 活文档更新**，phase-06 强制项）；
   **07** → `docs/iterations/`（回顾报告）· `{IDE}/skills/iteration-workflow/project/lessons-learned.md`（**模式库写入**，FIX-16）；
   **仍拦（fail-closed）**：`ACTIVE=none` 全部、业务区（`back-end/` `front-end/` `sql/` …）、
-  **02** 的 `requirements/` 全部、01/03 的 `requirements` 非 `.md` 文件、05/07 的 `requirements/`、
-  06 的 `requirements` 非 `.md` 文件、07 的 `project/` 其它文件、**所有 Bash 命令**（伪路径不享豁免）。
+  **02** 的 `docs/requirements/` 全部、01/03 的 `docs/requirements` 非 `.md` 文件、05/07 的 `docs/requirements/`、
+  06 的 `docs/requirements` 非 `.md` 文件、07 的 `project/` 其它文件、**所有 Bash 命令**（伪路径不享豁免）。
   实现：`engine/gate/gate-check.mjs` 的阶段化豁免表 + 阶段豁免判定；放行写 `STAGE_ALLOW` 审计。
 - ⛔ **创建逃生口标记（`.gate-bypass`）**（GAP-4/加固① · 2026-09-16）—— **不在豁免范围**：
   由 §一「逃生口自建拦截」**绝对拒绝**（任何阶段，含 04）。逃生口须由**用户手动开启**；

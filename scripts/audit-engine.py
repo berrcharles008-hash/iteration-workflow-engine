@@ -882,11 +882,10 @@ def _a10_expected(cfg):
         return (v if v else default).replace('\\', '/').rstrip('/') + '/'
     docs = dir_of('paths.docs_iterations', 'docs/iterations')
     kb = dir_of('paths.kb_dir', 'docs/knowledge-base')
-    specs = dir_of('paths.specs_dir', 'requirements')
+    specs = dir_of('paths.specs_dir', 'docs/requirements')
     self_ref = ['.codebuddy/skills/iteration-workflow/', '.claude/skills/iteration-workflow/',
                 '.cursor/skills/iteration-workflow/', '.codex/skills/iteration-workflow/']
     mem = ['.codebuddy/memory/', '.claude/memory/']
-    feas = 'feasibility/'
     files = ['skills/iteration-workflow/project/lessons-learned.md']
     rt = ['ACTIVE', '*.state.yaml']
     return {
@@ -897,9 +896,9 @@ def _a10_expected(cfg):
             '01': {'mdDirs': [specs]},
             '03': {'mdDirs': [specs]},
             '05': {'dirs': [docs, kb], 'mdDirs': [specs]},
-            '06': {'dirs': [docs, kb], 'mdDirs': [specs, feas], 'files': list(files)},
+            '06': {'dirs': [docs, kb], 'mdDirs': [specs], 'files': list(files)},
             '07': {'dirs': [docs], 'files': list(files)},
-            'NONE': {'dirs': [docs], 'mdDirs': [specs, feas], 'runtimeFiles': list(rt)},
+            'NONE': {'dirs': [docs], 'mdDirs': [specs], 'runtimeFiles': list(rt)},
         },
     }
 
