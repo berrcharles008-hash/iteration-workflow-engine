@@ -223,7 +223,7 @@ curl http://127.0.0.1:18765/health                   # 读数：.stall.{file,con
 
 配置：`daemon.config.json → stallWatcher`（`enabled` / `silenceSec` / `pendingStallSec` / `teamSilenceSec` / `escalateSec` / `longTermSec` / `workspaceHash`（日志归属，见下）/ `restoreMaxAgeSec` / `maxAwaitSec` / `logRoot`）。
 
-**★ 日志归属隔离（2026-11-25 迭代 2026-11-25-001）**：`workspaceHash` 语义 = **日志文件名片段**，留空则自动取项目根目录名（`path.basename(PROJ)`，与 IDE 日志名 `<工作区目录名>__<hash32>.log` 天然对齐）。匹配不到本项目日志时 stall **待命**，绝不回落「全库 mtime 最新」—— 旧行为会让本实例读取**别的工作区**日志（实测 11-25 09:03 静配 bot 读专病中心日志，把 16 天前的僵尸会话判成"静默 2 万分钟"并连发 5 张假卡）。待命态可从 `GET /health` 的 `stall.workspaceMatch` / `stall.noLog` 观察。另两个新键：`restoreMaxAgeSec`（默认 1800s，重启恢复会话的 TTL，超期丢弃）、`maxAwaitSec`（默认 14400s，派发超期不再告警）。设计要点：增量 offset 读 + 单 tick 上限（不整读 188MB）、每 tick 续写心跳（循环假死 ⇒ watchdog 180s 告警）、平台信号不续热团队窗（否则主会话的 EMFILE 会把早已待命的成员误判成静默）。
+**★ 日志归属隔离（2026-11-25 迭代 2026-11-25-001 · 源自 PIVAS 0010）**：`workspaceHash` 语义 = **日志文件名片段**，留空则自动取项目根目录名（`path.basename(PROJ)`，与 IDE 日志名 `<工作区目录名>__<hash32>.log` 天然对齐，本项目即 `0003专病中心管理系统`）。匹配不到本项目日志时 stall **待命**，绝不回落「全库 mtime 最新」—— 旧行为会让本实例读取**别的工作区**日志（实测 11-25 09:03 静配 bot 读专病中心日志，把 16 天前的僵尸会话判成"静默 2 万分钟"并连发 5 张假卡）。待命态可从 `GET /health` 的 `stall.workspaceMatch` / `stall.noLog` 观察。另两个新键：`restoreMaxAgeSec`（默认 1800s，重启恢复会话的 TTL，超期丢弃）、`maxAwaitSec`（默认 14400s，派发超期不再告警）。设计要点：增量 offset 读 + 单 tick 上限（不整读 188MB）、每 tick 续写心跳（循环假死 ⇒ watchdog 180s 告警）、平台信号不续热团队窗（否则主会话的 EMFILE 会把早已待命的成员误判成静默）。
 
 ### 档 3（2026-09-17）：通知「可回复」
 
@@ -1696,3 +1696,78 @@ powershell -File tools/qqbot/wait-answer.ps1 -Id N -TimeoutSec 300 -SinceIso <IS
 - **主 Agent 恢复工作后该 #N 作废**；waiter 若随后命中，主 Agent 须先校验该项仍是当前待办再执行。
 
 **实测记录（2026-09-29）**：手机 QQ 回「确认#7」→ 服务写答案（ts 校验通过）→ waiter 片 1 命中 → `send_message` → **IDE 原会话被唤醒并继续**；H1（成员消息唤醒空闲主 Agent）当日复现 3 次。
+
+## 推送台账与日志归档（REQ-009b）
+
+通知台账 `tools/qqbot/runtime/notify-log.jsonl` 一行一条 JSON，**只追加、不改写**。一条通知最多三行：`enqueue`（入队，恒 `unknown`）→ `terminal`（投递终态）→ `verify`（人工回填）。读侧**不依赖落盘顺序**，一律按 `phase` 判定。
+
+### 台账字段（12 个）
+
+| 字段 | 值域 | 说明 |
+|:--|:--|:--|
+| `ts` | ISO 8601（UTC） | 写入时刻；仅在同一 `phase` 内比较先后 |
+| `kind` | `done` / `progress` / `fail` / `decision` / `verify` | 通知类型；`verify` 为人工回填行专用 |
+| `session` | 字符串（可为空） | 发起通知的会话标识 |
+| `what` | 字符串，≤120 | 人类可读摘要（通常取正文首行） |
+| `via` | `service` / `direct` / `none` | 发送通道；`none` = 无凭据，直接判失败 |
+| `status` | `delivered` / `failed` / `unknown` | **三态**投递结果；入队行恒为 `unknown` |
+| `errcode` | number / string / null | QQ 响应 `code` 或 HTTP 状态码 |
+| `message_id` | string / null | 平台回执号；N:1 合并时多条共用同一值 |
+| `ref` | string / null | 关联号，同一通知三行共用；旧行为 `null` |
+| `phase` | `enqueue` / `terminal` / `verify` | 生命周期阶段，读侧优先级依据 |
+| `verified` | bool | 仅 `verify` 行为 `true` |
+| `verified_at` | ISO / null | 人工核验时刻，仅 `verify` 行有值 |
+
+`status` 三态：`delivered` = 已送达、`failed` = 确定失败（含 5xx）、`unknown` = 结果未知（超时、连接异常、队列丢弃、服务重启）。
+
+### 读侧规则
+
+1. 按 `ref` 分组；无 `ref` 的旧行各自独立成组。
+2. `phase` 优先级 **`verify` > `terminal` > `enqueue`**：高优先级行覆盖低优先级行；同 `phase` 内取 `ts` **最新**一条。
+3. 旧行无 `status` ⇒ 视为 `unknown`（按 `enqueue` 处理），**不回写**。
+4. 读取范围 = 活跃 `runtime/notify-log.jsonl` **+** `runtime/archive/**/notify-log*.jsonl`，verify 行与原行跨月也能合并。
+
+### 命令
+
+**回填待核项**（收尾）：
+
+```
+node notify-log.js --mark-verified <ref|message_id> --result delivered|not_delivered
+```
+
+- `<ref|message_id>` 二选一；只允许回填 `unknown` 组，重复回填以最后一条 `verify` 行为准。
+- 退出码：`0` 命中并写行（含原行已归档的情形）/ `2` 未命中或不可回填 / `1` 参数错误。
+
+**查看**：
+
+```
+node notify-log.js --list-pending    # 列未回填的 unknown 组
+node notify-log.js --stats           # 三态计数 + 坏行数
+```
+
+两者均可加 `--json` 输出机读结果。
+
+**归档与清理**：
+
+```
+node log-archive.js [--retention 90] [--max-log-bytes 1048576] [--dry-run] [--json]
+```
+
+- `--retention <days>`：归档件保留天数，默认 **90**。
+- `--max-log-bytes <n>`：`.log` 自轮转阈值，默认 **1048576**（1 MB）；只作用于 `.log`，不含 `.jsonl`。
+- `--dry-run`：只打印计划，不动文件。
+- `--json`：输出 `{rotated, archived, keptPending, deleted, errors}`。
+- `.jsonl` 以 `ref` 组为单位按月归档：组内最新行属过去月份才归档；组内仍有未回填 `unknown` 的，**整组留在活跃文件**。
+
+### 保留期口径（两套，别混）
+
+| 对象 | 保留 | 清理方 |
+|:--|:--:|:--|
+| `tools/inspect-log/*.log` | **30 天** | `tools/daily-inspect.ps1` 自身（109-116 行，按 `LastWriteTime` 清，`latest.json` 除外） |
+| `tools/qqbot/runtime/archive/**` | **90 天** | `log-archive.js`（`--retention`），空月目录一并删除 |
+
+含未回填 `unknown` 的台账组**不归档、不删除**（计入 `keptPending`），先用 `--mark-verified` 收尾再归档，避免证据丢失。
+
+### `watchdog.log` 的 BOM 例外
+
+`watchdog.log` 存量段可能**无 BOM**（UTF-8 无签名），PowerShell 5.1 下直接 `Get-Content` 读中文会乱码，看起来像日志损坏；**轮转 / 新建后的文件由写入方自动补 BOM**，可正常显示。查历史段请用 `Get-Content -Encoding UTF8`、VS Code 或 `node` 读取。

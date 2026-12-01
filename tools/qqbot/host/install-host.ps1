@@ -149,6 +149,9 @@ $deploy = @()
 foreach ($f in (Get-ChildItem -LiteralPath $srcHost -File -Filter '*.ps1' -ErrorAction SilentlyContinue)) {
   $deploy += @{ src = $f.FullName; dst = (Join-Path $hostDir $f.Name) }
 }
+foreach ($f in (Get-ChildItem -LiteralPath $srcHost -File -Filter '*.vbs' -ErrorAction SilentlyContinue)) {
+  $deploy += @{ src = $f.FullName; dst = (Join-Path $hostDir $f.Name) }
+}
 $deploy += @{ src = (Join-Path $srcQa '_qqbot-common.ps1'); dst = (Join-Path $hostDir '_qqbot-common.ps1') }
 $exampleSrc = Join-Path $srcHost 'hosts.example.json'
 if (Test-Path -LiteralPath $exampleSrc) { $deploy += @{ src = $exampleSrc; dst = (Join-Path $hostDir 'hosts.example.json') } }
@@ -258,7 +261,14 @@ if ($NoCarrier) {
   Skip 'carrier registration skipped (-NoCarrier)'
 } else {
   $startAll = Join-Path $hostDir 'start-all.ps1'
-  $argLine = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $startAll + '"'
+  # 2026-11-24: every carrier (Startup lnk / Run key / scheduled task) must launch through
+  # wscript.exe + run-hidden.vbs. Direct powershell.exe actions flash a visible console on
+  # EVERY trigger: Task Scheduler and Startup/Run start them in the interactive session and
+  # -WindowStyle Hidden only hides the window AFTER conhost created it. With a 5-minute
+  # repetition that read as "PowerShell keeps popping up" (real incident 2026-11-24).
+  # wscript.exe is GUI-subsystem: the console powershell spawns is born hidden.
+  $wshExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+  $argLine = '"' + (Join-Path $hostDir 'run-hidden.vbs') + '" "' + $startAll + '"'
 
   $lnkPath = Join-Path $startupDir ($HostCarrier + '.lnk')
   if ($DryRun) {
@@ -267,7 +277,7 @@ if ($NoCarrier) {
     try {
       $wsh = New-Object -ComObject WScript.Shell
       $sc = $wsh.CreateShortcut($lnkPath)
-      $sc.TargetPath = 'powershell.exe'
+      $sc.TargetPath = $wshExe
       $sc.Arguments = $argLine
       $sc.WorkingDirectory = $hostDir
       $sc.Description = 'CodeBuddy QQ host layer (starts every project in hosts.json)'
@@ -275,19 +285,19 @@ if ($NoCarrier) {
       Ok ('Startup shortcut: ' + $lnkPath)
     } catch {
       Warn ('Startup shortcut failed: ' + $_.Exception.Message)
-      Manual ('create the Startup shortcut manually: powershell.exe ' + $argLine)
+      Manual ('create the Startup shortcut manually: ' + $wshExe + ' ' + $argLine)
     }
   }
 
   if ($DryRun) {
     Say ('  [dry] would set Run value ' + $HostCarrier)
-  } elseif ($argLine.Length -ge 260) {
-    Warn ('Run-key command is ' + $argLine.Length + ' chars (>=260 limit) -- NOT registered; shorten the path')
+  } elseif (($argLine.Length + $wshExe.Length + 3) -ge 260) {
+    Warn ('Run-key command is ' + ($argLine.Length + $wshExe.Length + 3) + ' chars (>=260 limit) -- NOT registered; shorten the path')
     Manual 'shorten the host path or wrap start-all.ps1 in a .cmd'
   } else {
     try {
       if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
-      Set-ItemProperty -Path $runKey -Name $HostCarrier -Value $argLine -Type String -ErrorAction Stop
+      Set-ItemProperty -Path $runKey -Name $HostCarrier -Value ('"' + $wshExe + '" ' + $argLine) -Type String -ErrorAction Stop
       Ok ('Run value: HKCU\...\Run\' + $HostCarrier)
     } catch {
       Warn ('Run value registration failed: ' + $_.Exception.Message)
@@ -299,7 +309,7 @@ if ($NoCarrier) {
     Say ('  [dry] would register scheduled task ' + $HostCarrier)
   } else {
     try {
-      $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argLine -WorkingDirectory $hostDir
+      $action = New-ScheduledTaskAction -Execute $wshExe -Argument $argLine -WorkingDirectory $hostDir
       $me = "$env:USERDOMAIN\$env:USERNAME"
       $tLogon = New-ScheduledTaskTrigger -AtLogOn -User $me
       $tRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
@@ -364,7 +374,7 @@ Say (" summary: {0} ok / {1} skipped / {2} todo" -f $script:OkCount, $script:Ski
 Say '============================================================' 'Cyan'
 foreach ($m in $script:ManualItems) { Say ('  TODO: ' + $m) 'Yellow' }
 Say ('  hosts    : ' + (Join-Path $hostDir 'hosts.json'))
-Say ('  start    : powershell -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $hostDir 'start-all.ps1') + '"')
+Say ('  start    : wscript "' + (Join-Path $hostDir 'run-hidden.vbs') + '" "' + (Join-Path $hostDir 'start-all.ps1') + '"')
 Say ('  rollback : powershell -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $hostDir 'rollback-host.ps1') + '"')
 if ($script:ManualItems.Count -gt 0) { exit 2 }
 exit 0

@@ -39,6 +39,10 @@ const path = require('path');
 const http = require('http');
 const { execFileSync, execFile } = require('child_process');
 
+// ★ T3-2：日志轮转（可选依赖）—— log-archive.js 缺失/损坏时降级为纯 append，不影响看门狗主流程
+let archive = null;
+try { archive = require('./log-archive'); } catch (e) { /* 降级：不轮转 */ }
+
 const DIR = __dirname;
 const PROJ = path.resolve(DIR, '..', '..');
 const SELFTEST = process.env.QQBOT_WD_SELFTEST === '1';
@@ -83,7 +87,18 @@ function log(m) {
   const line = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' '
     + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + ' ' + m;
   try { console.log(line); } catch (e) { /* 无控制台 */ }
-  try { fs.appendFileSync(LOG, line + '\n'); } catch (e) { /* 日志失败不致命 */ }
+  try {
+    // ★ T3-2：轮转 + BOM。存量 136 KB 无 BOM 段**保持原样**（文件非空 ⇒ 不重写），
+    //   只保证「轮转产生的新文件」与「首次创建」从第 1 字节起带 BOM（PowerShell 5.1 解码友好）。
+    const needBom = () => { try { return fs.statSync(LOG).size === 0; } catch (e) { return true; } }; // 不存在 ⇒ 视为空
+    if (needBom()) fs.writeFileSync(LOG, '\uFEFF', 'utf8');
+    if (archive && typeof archive.rotateIfNeeded === 'function') {
+      try { archive.rotateIfNeeded(LOG, { maxLogBytes: 1024 * 1024 }); } catch (e) { /* 轮转失败仅忽略 */ }
+      // 轮转后 LOG 已被改名 ⇒ 新文件从 0 字节起算，需要重新补 BOM（否则新段无 BOM）
+      if (needBom()) fs.writeFileSync(LOG, '\uFEFF', 'utf8');
+    }
+    fs.appendFileSync(LOG, line + '\n');
+  } catch (e) { /* 日志失败不致命 */ }
 }
 function hb() { try { return JSON.parse(fs.readFileSync(HB, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return null; } }
 function st() {
@@ -441,7 +456,7 @@ function hubTick() {
       if (up) log('[HUB UP] session-hub(:' + HUB_PORT + ') 探活恢复');
       else if (prev === true) {
         log('[HUB DOWN] session-hub(:' + HUB_PORT + ') 探活失败 ⇒ 发告警');
-        notify('session-hub 服务（:' + HUB_PORT + '）失联（曾运行后失联，可能被强杀或崩溃；重启：tools/session-hub/start-hub.ps1）');
+        notify('session-hub 服务（:' + HUB_PORT + '）失联（曾运行后失联，可能被强杀或崩溃；重启：%LOCALAPPDATA%\\codebuddy-hub\\start-hub.ps1）');
       } else log('[HUB DOWN] session-hub(:' + HUB_PORT + ') 未运行（从未探活成功，不告警）');
     });
   } catch (e) { log('[HUB ERR] ' + e.message); }

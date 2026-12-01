@@ -11,6 +11,7 @@
 const fs = require('fs');
 const https = require('https');
 const path = require('path');
+const ledger = require('./notify-ledger');   // REQ-009b：台账读写层
 
 function loadCreds() {
   if (process.env.QQ_BOT_APPID && process.env.QQ_BOT_SECRET && process.env.QQ_BOT_OPENID) {
@@ -45,8 +46,11 @@ async function getToken() {
   const j = JSON.parse(r.raw); if (!j.access_token) throw new Error('token 失败 ' + r.raw); return j.access_token;
 }
 async function send(content, token) {
-  return (await postJson('api.sgroup.qq.com', '/v2/users/' + openId + '/messages',
-    { content, msg_type: 0 }, { Authorization: 'QQBot ' + token, 'X-UnionAppid': appId })).status;
+  const r = await postJson('api.sgroup.qq.com', '/v2/users/' + openId + '/messages',
+    { content, msg_type: 0 }, { Authorization: 'QQBot ' + token, 'X-UnionAppid': appId });
+  let json = null;
+  try { json = JSON.parse(r.raw); } catch (e) { json = null; }
+  return { status: r.status, json: json };   // 回传响应体，供台账取 message_id / code
 }
 
 // ★ FIX-17：统一发送出口 —— 先请求合并服务的 /notify（复用其长连接 token），
@@ -57,16 +61,20 @@ function tryViaService(content, extra) {
     let port = 18765;
     try { port = JSON.parse(fs.readFileSync(path.join(__dirname, 'daemon.config.json'), 'utf8')).listenPort || 18765; } catch (e) {}
     // ★ FIX-20：把 kind/session/fallback 透传服务端（合并队列 · 免打扰 · 兜底去重都由服务侧执行）
-    const body = JSON.stringify(Object.assign({ content }, extra || {}));
+    const body = JSON.stringify(Object.assign({ content }, extra || {}));   // REQ-009b：extra 另带 ref/what
     const req = http.request({
       host: '127.0.0.1', port, path: '/notify', method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }
     }, (res) => {
       let d = ''; res.on('data', (c) => d += c);
-      res.on('end', () => resolve({ ok: res.statusCode === 200, raw: 'HTTP ' + res.statusCode + ' ' + String(d).slice(0, 120) }));
+      res.on('end', () => {
+        let parsed = null;
+        try { parsed = JSON.parse(d); } catch (e) { parsed = null; }   // 旧服务/非 JSON ⇒ body=null
+        resolve({ ok: res.statusCode === 200, status: res.statusCode, body: parsed, raw: 'HTTP ' + res.statusCode + ' ' + d });
+      });
     });
     req.setTimeout(4000, () => req.destroy(new Error('service timeout')));
-    req.on('error', (e) => resolve({ ok: false, raw: e.message }));
+    req.on('error', (e) => resolve({ ok: false, status: 0, body: null, raw: e.message }));
     req.write(body); req.end();
   });
 }
@@ -157,6 +165,12 @@ function stateFile() { return path.join(PROJ, '.codebuddy/temp/qqbot-notify-stat
 function loadState() { try { return JSON.parse(fs.readFileSync(stateFile(), 'utf8')); } catch (e) { return {}; } }
 function saveState(st) {
   try { fs.mkdirSync(path.dirname(stateFile()), { recursive: true }); fs.writeFileSync(stateFile(), JSON.stringify(st), 'utf8'); } catch (e) {}
+}
+
+// ═══ REQ-009 / REQ-009b：推送台账（实现下沉到 notify-ledger.js）══════════════════
+// 记 enqueue/terminal/verify（verify 最高）；不记 --dry-run、[SKIP]、服务侧 muted/snoozed。
+function appendNotifyLog(fields) {
+  return ledger.append(Object.assign({ phase: 'enqueue' }, fields || {}));
 }
 /** 完成类去重：显式 done 写 `done:<s>`；Stop 兜底（--fallback）只读两者 + 写 `fallback:<s>` */
 function doneDedupe(session, isFallback) {
@@ -385,11 +399,54 @@ if (require.main === module) (async () => {
   const label = KIND_LABEL[kind];
   if (label && !payload && !/^【/.test(msg)) msg = '【' + label + '】' + msg;
   if (dryRun) { console.log('[DRY-RUN] kind=' + kind + ' fallback=' + isFallback + '\n' + msg); process.exit(0); }
+  // ★ REQ-009：台账 what = 显式 --what 优先，退化到消息首行（压空白后截 120）
+  const logWhat = String(argOf('--what') || msg || '').replace(/\s+/g, ' ').trim();
+  // ★ REQ-009b：本次链路 id —— 服务入队 / 回退直发 / 事后 verify 共用同一 ref
+  const ref = ledger.makeRef();
   try {
     // ★ FIX-17：优先经合并服务统一出口（复用长连接 token，根治多进程抢 token 互踢导致的 401）
-    const via = await tryViaService(msg, { kind, session: sess, fallback: isFallback });
-    if (via.ok) { console.log('[OK] QQ 通知已发送（via service） ' + via.raw); return; }
-    if (!hasCreds) { console.error('[ERR] 服务不可用且本机无凭据，无法发送：' + via.raw); process.exit(1); }
+    const via = await tryViaService(msg, { kind, session: sess, fallback: isFallback, ref: ref, what: logWhat });
+    const b = via.body || null;
+    if (b && b.muted === true) {
+      console.log('[SKIP] 服务侧免打扰，未记录台账（ref=' + ref + '）');
+      return;
+    }
+    if (b && (b.snoozed === true || b.queued === false)) {
+      console.log('[SKIP] 服务侧未入队（snoozed/queue-off）ref=' + ref + ' ' + JSON.stringify(b));
+      return;
+    }
+    if (b && b.queued === true) {
+      appendNotifyLog({ kind, session: sess, what: logWhat, via: 'service', status: 'unknown', phase: 'enqueue', ref: ref });
+      console.log('[OK] 已入服务合并队列（待投递） ref=' + ref);
+      return;
+    }
+    // 直发路径（服务已代发；>=400 继续走本地直发）
+    if (b && b.status) {
+      if (b.status === 200 && b.message_id) {
+        appendNotifyLog({ kind, session: sess, what: logWhat, via: 'service', status: 'delivered',
+          message_id: b.message_id, phase: 'terminal', ref: ref });
+        console.log('[OK] QQ 通知已发送（via service, message_id=' + b.message_id + '）');
+        return;
+      }
+      if (b.status === 200) {
+        appendNotifyLog({ kind, session: sess, what: logWhat, via: 'service', status: 'unknown', phase: 'terminal', ref: ref });
+        console.log('[OK] QQ 通知已发送（via service, 回执无 message_id ⇒ unknown）');
+        return;
+      }
+      if (Number(b.status) >= 400) {
+        console.error('[WARN] 服务代发失败 HTTP ' + b.status + '，回退直发（ref=' + ref + '）');
+      }
+    } else if (via.ok && !b) {
+      // 旧服务无 JSON 回执 ⇒ 视为已送出但无法确认
+      appendNotifyLog({ kind, session: sess, what: logWhat, via: 'service', status: 'unknown', phase: 'enqueue', ref: ref });
+      console.log('[OK] QQ 通知已发送（via service, 旧服务无回执体）');
+      return;
+    }
+    if (!hasCreds) {
+      appendNotifyLog({ kind, session: sess, what: logWhat, via: 'none', status: 'failed', errcode: 'NO_CREDS', phase: 'terminal', ref: ref });
+      console.error('[ERR] 服务不可用且本机无凭据，无法发送：' + (via.raw || ''));
+      process.exit(1);
+    }
     // ★ SNOOZE-B：回退直发前查静默（服务不可用也不能在静默期打扰）
     if (kind === 'done' || kind === 'progress') {
       const sn = readSnooze();
@@ -400,13 +457,32 @@ if (require.main === module) (async () => {
       }
     }
     const token = await getToken();
-    const st = await send(msg, token);
-    console.log('[OK] QQ 通知已发送, HTTP ' + st);
-  } catch (e) { console.error('[ERR]', e.message); process.exit(1); }
+    const r = await send(msg, token);
+    if (r.status === 200 && r.json && r.json.id) {
+      appendNotifyLog({ kind, session: sess, what: logWhat, via: 'direct', status: 'delivered',
+        message_id: r.json.id, phase: 'terminal', ref: ref });
+      console.log('[OK] QQ 通知已发送（直发, message_id=' + r.json.id + '）');
+    } else if (r.status === 200) {
+      appendNotifyLog({ kind, session: sess, what: logWhat, via: 'direct', status: 'unknown', phase: 'terminal', ref: ref });
+      console.log('[OK] QQ 通知已发送（直发, 回执无 id ⇒ unknown）');
+    } else if (Number(r.status) >= 400) {
+      appendNotifyLog({ kind, session: sess, what: logWhat, via: 'direct', status: 'failed',
+        errcode: (r.json && r.json.code) || r.status, phase: 'terminal', ref: ref });
+      console.error('[ERR] 直发失败 HTTP ' + r.status + (r.json ? ' ' + JSON.stringify(r.json) : ''));
+    } else {
+      appendNotifyLog({ kind, session: sess, what: logWhat, via: 'direct', status: 'unknown', phase: 'terminal', ref: ref });
+      console.log('[WARN] 直发返回 HTTP ' + r.status + '（非 200/4xx+）⇒ unknown');
+    }
+  } catch (e) {
+    appendNotifyLog({ kind, session: sess, what: logWhat, status: 'unknown', errcode: 'EXCEPTION', phase: 'terminal', ref: ref });
+    console.error('[ERR]', e.message);
+    process.exit(1);
+  }
 })();
 
 module.exports = {
   renderStructured, mutedReason, KIND_LABEL, doneDedupe, sessionKey, readSnooze,   // ★ SNOOZE-B：导出供离线自测
   // ★ FIX-22：供 qqbot-service.js（心跳/静置）复用「具体事项」推断
   readRecentToolCalls, inferWhat, tooVague, iterationStep,
+  appendNotifyLog,   // ★ REQ-009：推送台账（append-only，fail-open）
 };

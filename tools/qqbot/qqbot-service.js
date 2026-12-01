@@ -40,6 +40,19 @@ const adapter = require('./adapter-headless.js');
 const { createStallWatcher } = require('./stall-watcher.js');
 let STALL = null;   // 模块级（/health 读数用；启动流程内赋值）
 
+// ★ T2-1（2026-11-30）：通知台账（终态落盘）+ 日志轮转（service.log 超限自归档）
+const ledger = require('./notify-ledger.js');   // 契约：append(rec) / makeRef()
+let rotateIfNeeded = null;
+try { ({ rotateIfNeeded } = require('./log-archive.js')); } catch (e) {
+  // 模块缺失 ⇒ 降级为不轮转（硬约束：不得让服务起不来）
+}
+/** ★ ref 兜底：makeRef 异常时仍能给出链路 id（/notify 在请求回调里调用，抛错会打崩进程） */
+function newRef() {
+  try { return ledger.makeRef(); } catch (e) {
+    return 'r-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+  }
+}
+
 // ── 日志（本地时间，统一 service.log）────────────────────────────
 function ts() {
   const d = new Date(), p = (n) => (n < 10 ? '0' : '') + n;
@@ -49,6 +62,13 @@ function ts() {
 function log(m) {
   const line = ts() + ' ' + m;
   console.log(line);
+  const BOM = String.fromCharCode(0xFEFF);
+  const needBom = () => { try { return !fs.existsSync(LOG) || fs.statSync(LOG).size === 0; } catch (e) { return false; } };
+  // ★ T2-1：写前补 BOM（轮转/新建后文件为空 ⇒ 否则 PowerShell 5.1 按 GBK 解码出乱码）
+  try { if (needBom()) fs.appendFileSync(LOG, BOM); } catch (e) { /* 不致命 */ }
+  // ★ T2-1：超限轮转（rotateIfNeeded 为同步；内部 rename 走归档 ⇒ 活跃文件消失）
+  try { if (typeof rotateIfNeeded === 'function') rotateIfNeeded(LOG, { maxLogBytes: 1024 * 1024 }); } catch (e) { /* 降级：不轮转 */ }
+  try { if (needBom()) fs.appendFileSync(LOG, BOM); } catch (e) { /* 轮转后重建，再补一次 BOM */ }
   try { fs.appendFileSync(LOG, line + '\n'); } catch (e) { /* 日志失败不致命 */ }
 }
 // 为 service.log 补写 UTF-8 BOM（幂等）—— 否则 PowerShell 5.1 的 Get-Content 会按系统代码页
@@ -281,6 +301,14 @@ async function send(content, kind) {
       return 200;
     }
   }
+  const r = await sendEx(content);
+  return r.status;   // ★ 硬约束：对外仍是 number（约 90 处调用依赖）
+}
+/**
+ * ★ T2-1：发送原语 —— **不接收 kind、不过静默门**，返回 {status, json}（供台账取 message_id）。
+ *   静默门只在 send() 里判定；直接调用 = 已确认要发（合并刷出 / /notify 直发分支）。
+ */
+async function sendEx(content) {
   if (!token) await getToken();
   const doPost = () => postJson('api.sgroup.qq.com', '/v2/users/' + OPENID + '/messages',
     { content, msg_type: 0 }, { Authorization: 'QQBot ' + token, 'X-UnionAppid': appId });
@@ -292,7 +320,7 @@ async function send(content, kind) {
     r = await doPost();
     if (r.status === 401) log('[SEND 401] 重试后仍 401（检查凭据/平台状态）');
   }
-  return r.status;
+  return { status: r.status, json: r.json };
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -498,16 +526,18 @@ function renderMergeText(items) {
   return '【汇总 · ' + items.length + ' 条 · ' + kinds + '】\n'
     + items.map((x, i) => (i + 1) + '. ' + summaryLine(x.content)).join('\n');
 }
-function enqueueMerge(kind, content) {
+function enqueueMerge(meta) {
   const now = Date.now();
+  const m = meta || {};
   // ★ SNOOZE-B：静默期**直接丢弃、不入队** —— 否则静默窗口内积压，到期一次性汇总刷屏（用户实测痛点）。
   if (snoozeActive('all')) {
-    log('[MERGE DROP] snooze kind=' + kind + '（静默期不入队）');
+    log('[MERGE DROP] snooze kind=' + m.kind + '（静默期不入队）');
     return false;
   }
   if (!MERGE.items.length) MERGE.firstAt = now;
-  MERGE.items.push({ kind, content, at: now });
-  log('[MERGE] +1 kind=' + kind + ' n=' + MERGE.items.length);
+  if (m.at == null) m.at = now;                  // 保留原 items[].at 字段（渲染不使用，读数/排障用）
+  MERGE.items.push(m);
+  log('[MERGE] +1 kind=' + m.kind + ' ref=' + (m.ref || '-') + ' n=' + MERGE.items.length);
   if (MERGE.items.length >= (NCFG().mergeMax || 5)) flushMerge(true);
   return true;
 }
@@ -525,9 +555,28 @@ function flushMerge(force) {
   }
   const items = MERGE.items; MERGE.items = []; MERGE.firstAt = 0;
   const text = renderMergeText(items);
-  send(text)
-    .then((st) => log('[MERGE FLUSH] HTTP ' + st + ' n=' + items.length + ' len=' + text.length))
-    .catch((e) => log('[MERGE FLUSH ERR] ' + e.message));
+  // ★ T2-1：一条汇总消息 = N 条入队记录共用一个 message_id ⇒ 逐条写终态行
+  const term = (it, status, errcode, mid) => ({
+    kind: it.kind, session: it.session || '', what: it.what || '', via: 'service',
+    status: status, errcode: errcode === '' ? null : errcode, message_id: mid || null, ref: it.ref || null, phase: 'terminal'
+  });
+  const writeRows = (rows) => {
+    rows.forEach((row) => {
+      try { ledger.append(row); } catch (e) { log('[LEDGER ERR] ' + (e && e.message ? e.message : e)); }
+    });
+  };
+  sendEx(text)
+    .then((r) => {
+      const st = r && r.status, json = r && r.json;
+      const mid = (st === 200 && json && json.id) ? String(json.id) : '';
+      log('[MERGE FLUSH] HTTP ' + st + ' n=' + items.length + ' len=' + text.length);
+      if (st === 200) writeRows(items.map((it) => term(it, mid ? 'delivered' : 'unknown', '', mid)));
+      else writeRows(items.map((it) => term(it, 'failed', (json && json.code) || st, '')));
+    })
+    .catch((e) => {
+      log('[MERGE FLUSH ERR] ' + e.message);
+      writeRows(items.map((it) => term(it, 'unknown', 'EXCEPTION', '')));
+    });
 }
 setInterval(() => flushMerge(false), 15000);
 
@@ -1082,7 +1131,11 @@ function watchLoop() {
       const hbElapsed = Date.now() - WATCH.lastHeartbeatAt;
       if (hbMs > 0 && idle < WATCH.idleMs && hbElapsed >= hbMs) {
         WATCH.lastHeartbeatAt = Date.now();
-        enqueueMerge('progress', buildHeartbeatText(hbElapsed));
+        const hbText = buildHeartbeatText(hbElapsed);
+        enqueueMerge({
+          ref: newRef(), kind: 'progress', content: hbText, session: '',
+          what: String(hbText).replace(/\s+/g, ' ').slice(0, 120)
+        });
         log('PUSH(QUEUE): heartbeat ' + Math.round(hbElapsed / 1000) + 's（会话持续活跃，非静置）');
       }
       // ★ FIX-25：按「会话」各自判定静置并登记（旧逻辑只看全局最新会话 ⇒ 其它会话静置永不推送）
@@ -3107,20 +3160,34 @@ function startHttp() {
           res.end(JSON.stringify({ ok: true, muted: true })); return;
         }
         const kind = String((data && data.kind) || 'done').toLowerCase();
+        // ★ REQ-009b：链路 id / 台账摘要 —— 入队与直发共用同一 ref（客户端事后 verify 也用它）
+        const ref = data.ref || newRef();
+        const what = String(data.what || content).replace(/\s+/g, ' ').slice(0, 120);
+        const sess = data.session || '';
         // fail / decision 立即发（要人马上知道 / 要人拍板）；其余入合并队列
         if (kind === 'done' || kind === 'progress') {
           // ★ SNOOZE-B：静默期 enqueueMerge 返回 false（不入队、不补发）⇒ 回执如实标记 snoozed
-          const queued = enqueueMerge(kind, content);
+          const queued = enqueueMerge({ ref, kind, content, session: sess, what });
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: true, queued: queued, snoozed: !queued, kind })); return;
+          res.end(JSON.stringify({ ok: true, queued: queued, snoozed: !queued, kind, ref })); return;
         }
-        send(content)
-          .then((st) => {
-            log('[NOTIFY] HTTP ' + st + ' kind=' + kind + ' len=' + content.length);
-            res.writeHead(st === 200 ? 200 : 502, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: st === 200, status: st, kind }));
+        sendEx(content)
+          .then((r) => {
+            const st = r.status, json = r.json;
+            const ok = st === 200;
+            const mid = (ok && json && json.id) ? String(json.id) : '';
+            const errcode = ok ? '' : ((json && json.code) || st);
+            log('[NOTIFY] HTTP ' + st + ' kind=' + kind + ' ref=' + ref + ' len=' + content.length);
+            // 直发分支**不写台账**：客户端 notify.qqbot.js 已按回执写 phase='terminal' 行（避免同 ref 重复行）
+            res.writeHead(ok ? 200 : 502, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: ok, status: st, kind, ref, errcode, message_id: mid }));
           })
-          .catch((e) => { log('[NOTIFY ERR] ' + e.message); res.writeHead(500); res.end(String(e.message)); });
+          .catch((e) => {
+            log('[NOTIFY ERR] ' + e.message);
+            // 502 也回 JSON（旧逻辑回纯文本，客户端拿不到 status ⇒ 无法判定是否回退直发）
+            res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, status: 0, kind, ref, errcode: 'EXCEPTION', message_id: '' }));
+          });
       });
       return;
     }

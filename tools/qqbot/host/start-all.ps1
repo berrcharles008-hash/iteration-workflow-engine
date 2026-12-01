@@ -176,7 +176,7 @@ foreach ($i in $instances) {
   }
   Write-Host ''
   Write-Host ('-- ' + $proj + ' (port ' + $i.port + ')') -ForegroundColor Cyan
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $startPs1
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $startPs1
   $rc = $LASTEXITCODE
   if ($rc -eq 0) { $ok++ } else { Write-Host ('[FAIL] start-service.ps1 exit ' + $rc) -ForegroundColor Red; $fail++ }
 
@@ -185,7 +185,7 @@ foreach ($i in $instances) {
   if (-not $NoWatchdog -and $wd) {
     $wdPs1 = Join-Path $qa 'start-watchdog.ps1'
     if (Test-Path -LiteralPath $wdPs1) {
-      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wdPs1
+      & powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $wdPs1
       $wrc = $LASTEXITCODE
       if ($wrc -ne 0) { Write-Host ('[FAIL] start-watchdog.ps1 exit ' + $wrc) -ForegroundColor Red; $fail++ }
     } else {
