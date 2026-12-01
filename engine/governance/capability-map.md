@@ -8,6 +8,10 @@
 > ★ 锚约定：落点用**文件 + 节名/标题串**（禁用行号——写入即漂移，P-139）。
 > ★ 状态列 = **落盘时点快照**；权威状态见 `runtime/TOOLING-TODO.md` 观察项与实测（本列由维护义务更新，不烧录细节）。
 
+<!-- doc-lint: allow D1,D4 -->
+<!-- 豁免理由：D1 = 落点/变更记录属「文件+节名」证据型长单元格，压到 60 字须删文件路径（违背 §锚约定）；
+     D4 = 🆕 为本图「状态图例」自定的状态标记，非装饰 emoji。其余规则照常检查。 -->
+
 ## 状态图例
 
 | 标记 | 含义 |
@@ -114,8 +118,8 @@
 | 03 两表完整性机检（**M1/M2 执行面，非新机制**） | 有前端页面改动的 03 缺 §2.3.1/§2.3.2 ⇒ 判红；极简豁免 / 存量只 WARN | `scripts/check-03-page-tables.py` · `../flow/phase-03.md` 通过条件 · A11 | ✅ |
 | 占位符扫描与归零 | 五类 schema 分类 + 未归类归零 + CSV 指标 | `scripts/scan-placeholders.py` · `../context/template-injection.md` §2.4 | ✅ |
 | 模板覆盖校验 | R1~R5/W1~W5 | `scripts/validate-template-coverage.py` | ✅ |
-| 门禁回归 | 48 例（`run-gate-tests.mjs` 实测；"157/157" 为另一历史口径） | `scripts/run-gate-tests.mjs` | ✅ |
-| 状态机回归 | T1~T26 | `scripts/run-state-tests.py` | ✅ |
+| 门禁回归 | 87 源仓 / 102 两宿主安装态 / 127 Codex 适配态（全量看 SKIP=0） | `scripts/run-gate-tests.mjs` | ✅ |
+| 状态机回归 | T1~T29（75 例） | `scripts/run-state-tests.py` | ✅ |
 | 记忆配额检查 | 索引 + 分片 | `scripts/memory_quota.py` | ✅ |
 | 文档版式 | doc_lint | `scripts/doc_lint.py` · `../domain/doc-style-guide.md` | ✅ |
 | 缺陷台账 | defects[] 即时登记 | `../state/state-protocol.md` · `../flow/phase-05.md` | ✅ |

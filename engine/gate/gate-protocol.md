@@ -743,6 +743,9 @@ Agent 准备修改 current_phase（M → M+1），且 M 阶段存在 `mandatory:
   - 实现：`engine/gate/gate-check.mjs` 的 MEMORY.md 配额守卫（在主门禁判定的元层写入豁免分支内调用）；
     估算口径：`write_to_file`/`Write` 用 `content`；`replace_in_file`/`Edit` 在 `old_str` **唯一命中**时
     按替换差值计算（含 `\n ⇄ \r\n` 兼容），其余情形 ⇒ **fail-open**（放行 + `MEMORY_QUOTA_SKIP` 留痕）。
+    ★ CODEX-ADAPTER（2026-12-01）：Codex 的 `apply_patch` 载荷**没有** `content` / `old_str`（补丁是
+    diff 文本）⇒ 一律走 **fail-open**（不估算、放行 + `MEMORY_QUOTA_SKIP` 留痕）；MEMORY.md 的配额保护
+    仍由 `Write`/`Edit` 两条通道覆盖，不因 Codex 接入而放宽。
   - 语义：与 FIX-11 同层（**与迭代阶段无关**）；**逃生口优先级更高**（上游已放行）；
     开关 `MEMORY_QUOTA_GUARD=0`；估算含 ±行尾差异（≈行数），可用 `memory_quota.py` 复核实际值。
   - 依据：`{IDE}/memory/` 原为**零写入约束**，三次逼近/越限（09-14 丢尾 151 行 / 09-17 余量 4.5% /
@@ -834,9 +837,9 @@ Agent 准备修改 current_phase（M → M+1），且 M 阶段存在 `mandatory:
 | 维度 | 规则 |
 |------|------|
 | 存储 | `$RUNTIME_DIR/write-claims.jsonl`（append-only；读取仅取末 800 行） |
-| 注 | ★ FIX-49：`$RUNTIME_DIR` = **当前宿主侧**（`{IDE}/skills/iteration-workflow/runtime/`，宿主身份三级解析 + 解析失败 fail-closed）—— 见 `../state/state-protocol.md §9.0` |
+| 注 | ★ FIX-49：`$RUNTIME_DIR` = **当前宿主侧**（`{IDE}/skills/iteration-workflow/runtime/`，宿主身份三级解析 + 解析失败 fail-closed）；★ CODEX-ADAPTER（2026-12-01）：三级解析中 env 层含 `CODEX_PROJECT_DIR`，`GATE_HOST_IDE` 认 `codex` 及其别名 `codex-cli` / `openai-codex` —— 见 `../state/state-protocol.md §9.0` |
 | 键 | `(session_id, 项目相对路径)`；`session_id` 取 stdin `session_id` ＞ `CODEBUDDY_SESSION_ID` ＞ `transcript_path` 的 convId 段（三源兜底） |
-| 范围 | 写类工具（`Write` / `Edit`）**全项目**；白名单排除：`runtime/`、`{IDE}/memory/`、`{IDE}/temp/`、`node_modules|dist|obj|bin|.vs`、`*.log|tmp|bak` |
+| 范围 | 写类工具（`Write` / `Edit`）**全项目**；★ CODEX-ADAPTER（2026-12-01）：Codex `apply_patch` 同样纳入，但按 patch 内**每个文件路径**逐条登记（Add/Update/Move 目标 + Delete 源），任一命中即拦；白名单排除：`runtime/`、`{IDE}/memory/`、`{IDE}/temp/`、`node_modules|dist|obj|bin|.vs`、`*.log|tmp|bak` |
 | 拦 | 他会话在 **TTL 10min** 内写过同一文件 ⇒ 阻止（exit 2），提示先 `read_file` 重读 |
 | 放行 | 同会话 · 声明过期 · **同 `(sid,路径)` 在 GRACE 5min 内重试**（「拦一次」语义 —— 防对方会话崩溃后死锁） |
 | 关闭 | `CONC_LOCK=0|off` 或标记文件 `hooks/.conc-off` |
@@ -848,6 +851,6 @@ Agent 准备修改 current_phase（M → M+1），且 M 阶段存在 `mandatory:
 
 ★ 变更沿革（原文 42 行）已于 2026-09-25 **逐字迁出**至 `runtime/gate-protocol-CHANGELOG.md`（SLIM-2）；工单级详情见 `runtime/TOOLING-TODO.md`。
 
-**最后更新**：2026-09-25（**SLIM-2：尾部变更沿革迁出 + FIX 叙事压缩**；三道门禁规则本体 §一~§七 行为零变化）。
+**最后更新**：2026-12-01（**CODEX-ADAPTER：§六 MEMORY 估算口径补 `apply_patch` fail-open、§七 宿主解析注补 `CODEX_PROJECT_DIR`、§七 写类工具范围补 `apply_patch` 逐路径登记**；规则本体与前三条口径零变化）。
 
 **前次更新**：2026-09-24 GATE-6（命令内 shell 变量字面展开 —— 规则结论见 §一「路径判定增强（GATE-6）」）。

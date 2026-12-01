@@ -77,7 +77,7 @@
  */
 
 import { readFileSync, existsSync, appendFileSync, writeFileSync, statSync, mkdirSync, unlinkSync, openSync, readSync, closeSync } from 'fs';
-import { join, dirname, basename } from 'path';
+import { join, dirname, basename, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
 // ★ 2026-10-24（G01 批次 1A）：三张豁免表的**数据**迁至 exempt-tables.mjs（D-03-1）。
@@ -90,9 +90,43 @@ import { resolveVcsProfile, literalProfile } from './vcs-profile.mjs';
 import { createNotifier, normalizeAdapter, notifySilentReason } from './notify-adapter.mjs';
 
 // ── 配置 ──────────────────────────────────────────────
-const PROJECT_DIR = process.env.CODEBUDDY_PROJECT_DIR
-  || process.env.CLAUDE_PROJECT_DIR
-  || process.cwd();
+const normalizeHostIde = (v) => {
+  const s = String(v || '').trim().replace(/^\./, '');
+  if (s === 'codex-cli' || s === 'openai-codex') return 'codex';
+  return (s === 'codebuddy' || s === 'claude' || s === 'codex') ? s : '';
+};
+const INJECTED_HOST_IDE = normalizeHostIde(process.env.GATE_HOST_IDE);
+// shim 注入的宿主身份优先决定 PROJECT_DIR：同一进程若同时带有其他宿主的
+// *_PROJECT_DIR（例如从 CodeBuddy 启动的 Codex），不能让它读到另一侧 runtime。
+const PROJECT_DIR = (() => {
+  const cwd = (() => { try { return process.cwd(); } catch { return '.'; } })();
+  if (INJECTED_HOST_IDE === 'codex') {
+    return process.env.CODEX_PROJECT_DIR
+      || process.env.GATE_PROJECT_DIR
+      || process.env.CLAUDE_PROJECT_DIR
+      || process.env.CODEBUDDY_PROJECT_DIR
+      || cwd;
+  }
+  if (INJECTED_HOST_IDE === 'claude') {
+    return process.env.CLAUDE_PROJECT_DIR
+      || process.env.GATE_PROJECT_DIR
+      || process.env.CODEBUDDY_PROJECT_DIR
+      || process.env.CODEX_PROJECT_DIR
+      || cwd;
+  }
+  if (INJECTED_HOST_IDE === 'codebuddy') {
+    return process.env.CODEBUDDY_PROJECT_DIR
+      || process.env.GATE_PROJECT_DIR
+      || process.env.CLAUDE_PROJECT_DIR
+      || process.env.CODEX_PROJECT_DIR
+      || cwd;
+  }
+  return process.env.CODEBUDDY_PROJECT_DIR
+    || process.env.CLAUDE_PROJECT_DIR
+    || process.env.CODEX_PROJECT_DIR
+    || process.env.GATE_PROJECT_DIR
+    || cwd;
+})();
 
 // ── ★ FIX-49（2026-10-15 实施 · 方案 v2.4）：RUNTIME_DIR = **本宿主侧**（宿主自适应解析）──
 //   前史：原实现「`.claude` 目录存在即优先」⇒ CodeBuddy 宿主恒读写 Claude Code 时代的遗留数据
@@ -108,15 +142,11 @@ const PROJECT_DIR = process.env.CODEBUDDY_PROJECT_DIR
 const REL_RUNTIME = join('skills', 'iteration-workflow', 'runtime');
 const sideRuntime = (ide) => join(PROJECT_DIR, '.' + ide, REL_RUNTIME);
 /** R27：宿主名白名单归一（①③层对称；未知值一律视为未解析） */
-const normalizeHostIde = (v) => {
-  const s = String(v || '').trim().replace(/^\./, '');
-  return (s === 'codebuddy' || s === 'claude') ? s : '';
-};
 const HOST_IDE = (() => {
-  const inj = normalizeHostIde(process.env.GATE_HOST_IDE);
-  if (inj) return inj;
+  if (INJECTED_HOST_IDE) return INJECTED_HOST_IDE;
   if (process.env.CODEBUDDY_PROJECT_DIR) return 'codebuddy';
   if (process.env.CLAUDE_PROJECT_DIR) return 'claude';
+  if (process.env.CODEX_PROJECT_DIR) return 'codex';
   try {   // …/<IDE>/skills/iteration-workflow/engine/gate/gate-check.mjs → 上溯 5 级 = <IDE>
     let p = fileURLToPath(import.meta.url);
     for (let i = 0; i < 5; i++) p = dirname(p);
@@ -138,6 +168,7 @@ const RUNTIME_TAG = (() => {
   const b = PROJECT_DIR.replace(/\\/g, '/');
   return p.startsWith(b + '/') ? p.slice(b.length + 1) : p;
 })();
+const IDE_DIR_TAG = '.' + (HOST_IDE || 'codebuddy');
 
 // ── ★GATE-1①（2026-09-20）：调用留痕 —— 让「静默放行」变成可对账的事实 ──
 //   背景：实测 2 次删除类调用既无 block 也无 allow 留痕（`deleteGate` 的审计同样缺失）
@@ -204,6 +235,8 @@ const DELETE_EXEMPT_PATTERNS = [
   /(?:^|\/)\.vs\//,
   /(?:^|\/)\.codebuddy\/temp\//,
   /(?:^|\/)\.codebuddy\/memory\//,
+  /(?:^|\/)\.codex\/temp\//,
+  /(?:^|\/)\.codex\/memory\//,
   // ★ GATE-5（2026-09-23）：外置「项目记忆」目录（~/{IDE}/projects/<slug>/memory/**）同口径豁免
   /(?:^|\/)\.(?:codebuddy|claude|cursor|codex)\/projects\/[^/]+\/memory\//,
   /\.bak(?:[-.][\w.-]+)?$/,
@@ -228,7 +261,9 @@ const DELETE_EXEMPT_PATTERNS = [
  * ★ FIX-21（2026-09-18）：门禁事件流（block / allow）—— 判定推迟到「会话结束」的唯一依据。
  *   block = 本次工具调用被拦截；allow = 写类工具调用最终放行（说明已开闸/换路径成功）。
  */
-const GATE_EVENTS_FILE = join(PROJECT_DIR, '.codebuddy/temp/gate-events.jsonl');
+const GATE_EVENTS_FILE = HOST_IDE === 'codex'
+  ? join(PROJECT_DIR, '.codex/temp/gate-events.jsonl')
+  : join(PROJECT_DIR, '.codebuddy/temp/gate-events.jsonl');
 const STOP_GATE_WINDOW_MS = 10 * 60 * 1000;   // 拦截距「会话结束」超过 10 分钟 ⇒ 与本次无关，不通知
 // ★ FIX-21：上移自 notify 区（Stop 判定分支在逃生口块之前执行，晚声明会 TDZ）
 // ★ 2026-10-25（迭代 2026-10-25-002 · M-2）：`QQ_NOTIFY_MIN_INTERVAL_MS`（原 `:215`，20s 全局最小间隔）
@@ -237,6 +272,7 @@ const QQ_NOTIFY_FP_WINDOW_MS = 600000;      // 同指纹窗口（10 分钟）
 const QQ_NOTIFY_OFF_MARKERS = [
   '.codebuddy/hooks/.qq-notify-off',
   '.claude/hooks/.qq-notify-off',
+  '.codex/hooks/.qq-notify-off',
 ];
 
 /** 项目/运行时目录的规范化形式（供路径判定复用；★ FIX-9 提前定义，避免 Bash 分支 TDZ） */
@@ -636,7 +672,7 @@ async function phaseAdvanceGuard(relPath) {
     if (String(process.env.PHASE_ADVANCE_GUARD || '') === '0') return;
     const norm = '/' + String(relPath || '').replace(/\\/g, '/');
     if (!PHASE_STATE_FILE_RE.test(norm)) return;
-    if (toolName === 'Delete' || toolName === 'delete_file' || toolName === 'delete_files') return;
+    if (isDeleteSemantics()) return;
     const ti = (typeof hookInput !== 'undefined' && hookInput && hookInput.tool_input) || {};
     const stateBase = relPath.replace(/\\/g, '/').split('/').pop();
     const stateAbs = join(RUNTIME_DIR, stateBase);
@@ -706,7 +742,7 @@ const CONC_TTL_MS = 10 * 60 * 1000;      // 声明有效期
 const CONC_GRACE_MS = 5 * 60 * 1000;     // 「拦一次」窗口：同 (sid,路径) 重试即放行
 const CONC_MAX_LINES = 800;              // 读取上限（防文件无限增长拖慢 hook）
 const CONC_WRITE_TOOLS = ['Write', 'Edit', 'write_to_file', 'replace_in_file'];
-const CONC_OFF_MARKERS = ['.codebuddy/hooks/.conc-off', '.claude/hooks/.conc-off'];
+const CONC_OFF_MARKERS = ['.codebuddy/hooks/.conc-off', '.claude/hooks/.conc-off', '.codex/hooks/.conc-off'];
 /** 排除「追加式 / 构建产物 / 保护自身存储」——其余一律纳入保护 */
 const CONC_EXCLUDE_RES = [
   /(?:^|\/)runtime\//,
@@ -813,7 +849,15 @@ const WATCHED_TOOLS = [
   'Write', 'Edit', 'Delete', 'Bash',
   // CodeBuddy 内部名 + Claude Code 原生名（兼容/兜底）
   'write_to_file', 'replace_in_file', 'delete_file', 'delete_files', 'execute_command',
+  // Codex 原生补丁工具（无 filePath，需解析 tool_input.command）
+  'apply_patch',
 ];
+
+let activePatchOp = '';
+function isDeleteSemantics(tool = toolName) {
+  if (activePatchOp === 'delete') return true;
+  return tool === 'Delete' || tool === 'delete_file' || tool === 'delete_files';
+}
 
 /** Shell 命令：危险模式（触发门禁）。
  *  ★ GATE-A②（2026-10-01）：写/删/移动类**动词**已移出本表，改由 hasWriteDeleteAtCommandPos()
@@ -1292,7 +1336,7 @@ if (!input || !input.trim()) {
 }
 
 // ── 解析 hook 输入 ─────────────────────────────────────
-let toolName, filePath, hookInput;
+let toolName, filePath, patchCommand, hookInput;
 try {
   // ★ FIX-14①（2026-09-17）：解析前再度剥离 BOM（可能跨 chunk 被拆开）+ 去首尾空白
   const raw = (input || '').replace(/^\uFEFF+/, '').trim();
@@ -1300,6 +1344,9 @@ try {
   toolName = hookInput.tool_name;
   const toolInput = hookInput.tool_input || {};
   filePath = toolInput.filePath || toolInput.file_path || toolInput.target_file || '';
+  patchCommand = typeof toolInput.command === 'string'
+    ? toolInput.command
+    : (typeof toolInput.patch === 'string' ? toolInput.patch : '');
 } catch {
   // JSON 解析失败 → fail-closed：阻止而非放行（拦截行为不变）
   // ★ FIX-14①：完整原始输入留痕，便于区分「真异常」与「BOM / 编码类误拦」
@@ -1429,6 +1476,56 @@ if (toolName === 'execute_command' || toolName === 'Bash') {
   });
 }
 
+// ── Codex apply_patch：无 filePath，解析补丁后逐操作过门禁 ──────────────
+if (toolName === 'apply_patch') {
+  const parsed = parseApplyPatch(patchCommand);
+  if (!parsed.ok) {
+    audit('APPLY_PATCH_PARSE_FAIL', parsed.reason);
+    block(
+      'apply_patch 载荷无法安全解析，已按 fail-closed 拦截。',
+      `原因: ${parsed.reason}`,
+      '仅支持标准 *** Begin Patch / *** End Patch 语法；无法识别的操作头一律拒绝。'
+    );
+  }
+
+  audit('APPLY_PATCH_PARSE', parsed.ops.map((op) => `${op.type}:${op.target || op.source}`).join(' | '));
+  for (const op of parsed.ops) {
+    if (op.type === 'delete') {
+      activePatchOp = 'delete';
+      try {
+        await gateSinglePatchPath(op.target, 'delete', `apply_patch:delete:${op.target}`);
+      } finally {
+        activePatchOp = '';
+      }
+      continue;
+    }
+    if (op.type === 'move') {
+      activePatchOp = 'delete';
+      try {
+        await gateSinglePatchPath(op.source, 'delete', `apply_patch:move-src:${op.source}`);
+      } finally {
+        activePatchOp = '';
+      }
+      activePatchOp = 'write';
+      try {
+        await gateSinglePatchPath(op.target, 'write', `apply_patch:move-dst:${op.target}`);
+      } finally {
+        activePatchOp = '';
+      }
+      continue;
+    }
+    activePatchOp = 'write';
+    try {
+      await gateSinglePatchPath(op.target, 'write', `apply_patch:${op.type}:${op.target}`);
+    } finally {
+      activePatchOp = '';
+    }
+  }
+
+  audit('APPLY_PATCH_ALLOW', parsed.ops.map((op) => `${op.type}:${op.target || op.source}`).join(' | '));
+  process.exit(0);
+}
+
 // ── 无文件路径放行（防御） ────────────────────────────
 if (!filePath) {
   // ★ FIX-9：Delete 工具缺路径 ⇒ fail-closed（无法核验删除目标）
@@ -1496,7 +1593,7 @@ if (isAlwaysAllow(relativePath)) {
 }
 
 // ── 第1.5关：删除类操作（Delete 工具）→ 清单锚定 ★ FIX-9 ──
-if (toolName === 'Delete' || toolName === 'delete_file' || toolName === 'delete_files') {
+if (isDeleteSemantics()) {
   await deleteGate([relativePath], relativePath);
 }
 
@@ -1516,6 +1613,7 @@ if (hLock) {
 }
 
 await gateCheck(relativePath);
+process.exit(0);
 
 // ── ★ E-3（迭代 2026-09-30-001）：N-1 文件级白名单（dispatch_whitelist）────
 // 语义：默认关闭；命中白名单 ⇒ 继续既有分支（不阻断）；未命中 ⇒ block（越界即回收）。
@@ -1629,7 +1727,7 @@ function cmdGateLines(cmdCtx) {
 function isStateYamlDirectWrite(fsPath) {
   const raw = String(fsPath || '');
   if (!raw || raw.startsWith('[')) return false;
-  if (/^(Delete|delete_file|delete_files)$/.test(String(toolName || ''))) return false;
+  if (isDeleteSemantics()) return false;
   const p = raw.replace(/\\/g, '/');
   if (!/(?:^|\/)runtime\/[^/]+\.state(?:\.archived)?\.yaml$/.test(p)) return false;
   const abs = /^[A-Za-z]:\//.test(p) ? p : join(PROJECT_DIR, p);
@@ -1640,13 +1738,193 @@ function isStateYamlDirectWrite(fsPath) {
   }
 }
 
+/**
+ * 解析 Codex apply_patch 载荷。只接受标准补丁头；未知 `***` 操作头一律失败。
+ * 返回 { ok, ops, reason }，每个 ops 项：
+ *   add/update: { type, target }
+ *   delete:     { type, target }
+ *   move:       { type, source, target }
+ */
+function parseApplyPatch(raw) {
+  const text = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = text.split('\n');
+  let first = 0;
+  while (first < lines.length && !lines[first].trim()) first++;
+  let last = lines.length - 1;
+  while (last >= 0 && !lines[last].trim()) last--;
+
+  if (first > last || lines[first].trim() !== '*** Begin Patch') {
+    return { ok: false, ops: [], reason: '缺少 *** Begin Patch' };
+  }
+  if (lines[last].trim() !== '*** End Patch') {
+    return { ok: false, ops: [], reason: '缺少或未以 *** End Patch 结束' };
+  }
+
+  const ops = [];
+  let cur = null;
+  const pushCur = () => {
+    if (!cur) return;
+    if (!cur.target) throw new Error('文件操作目标为空');
+    if (cur.type === 'move' && !cur.source) throw new Error('Move 缺少源路径');
+    ops.push(cur);
+  };
+
+  try {
+    for (let i = first + 1; i < last; i++) {
+      const line = lines[i];
+      if (line.startsWith('*** End of File')) continue;
+      if (line.startsWith('***')) {
+        let m;
+        if ((m = /^\*\*\* Add File:[ \t]*(.+?)\s*$/.exec(line))) {
+          pushCur();
+          cur = { type: 'add', target: m[1] };
+          continue;
+        }
+        if ((m = /^\*\*\* Update File:[ \t]*(.+?)\s*$/.exec(line))) {
+          pushCur();
+          cur = { type: 'update', target: m[1], source: m[1] };
+          continue;
+        }
+        if ((m = /^\*\*\* Delete File:[ \t]*(.+?)\s*$/.exec(line))) {
+          pushCur();
+          cur = { type: 'delete', target: m[1] };
+          continue;
+        }
+        if ((m = /^\*\*\* Move to:[ \t]*(.+?)\s*$/.exec(line))) {
+          if (!cur || cur.type !== 'update' || cur.type === 'move') {
+            return { ok: false, ops: [], reason: 'Move to 必须紧跟 Update File 段' };
+          }
+          cur.target = m[1];
+          cur.type = 'move';
+          continue;
+        }
+        return { ok: false, ops: [], reason: `未知补丁操作头: ${line.slice(0, 80)}` };
+      }
+      if (!cur && line.trim()) {
+        return { ok: false, ops: [], reason: '文件操作头之前出现内容' };
+      }
+    }
+    pushCur();
+  } catch (e) {
+    return { ok: false, ops: [], reason: String((e && e.message) || e) };
+  }
+
+  if (!ops.length) return { ok: false, ops: [], reason: '补丁中没有任何文件操作' };
+  for (const op of ops) {
+    if (!String(op.target || '').trim() || !String(op.source || op.target).trim()) {
+      return { ok: false, ops: [], reason: '存在空目标路径' };
+    }
+  }
+  return { ok: true, ops, reason: '' };
+}
+
+/**
+ * apply_patch 路径必须落在当前项目内；项目外绝对路径 / `..` 逃逸一律拒绝。
+ *
+ * Codex 的 apply_patch 相对路径以 **会话 cwd** 为基准（官方 Hook 契约：
+ * 命令以会话 cwd 运行，输入 JSON 也含 cwd）。项目根只用于判断「是否仍在项目内」，
+ * 不能拿项目根替代会话 cwd，否则从子目录启动时会把 `docs/...` 误判成根目录文件。
+ */
+function normalizePatchPath(raw, baseDir = PROJECT_DIR) {
+  const s = String(raw || '').trim();
+  if (!s || /[\0\r\n]/.test(s)) return { error: '空路径或非法字符' };
+  const unquoted = s.replace(/^["']|["']$/g, '').trim().replace(/\\/g, '/');
+  // 根相对路径（Windows 的 \foo 会归一成 /foo）与盘符相对路径一律拒绝。
+  if (unquoted.startsWith('/') || /^[A-Za-z]:(?![\\/])/.test(unquoted)) {
+    return { error: '根相对/项目外路径' };
+  }
+  const rel = toProjectRelative(s, baseDir);
+  if (rel === null) return { error: '目标在项目目录之外' };
+  if (!rel) return { error: '目标不能是项目根目录' };
+  const root = resolve(PROJECT_DIR);
+  let abs;
+  try {
+    abs = resolve(root, rel);
+  } catch {
+    return { error: '路径无法解析' };
+  }
+  const inside = relative(root, abs);
+  if (!inside || /^\.\.(?:[\\/]|$)/.test(inside) || isAbsolute(inside)) {
+    return { error: '目标在项目目录之外或等于项目根目录' };
+  }
+  return { rel };
+}
+
+/** apply_patch 的单个文件操作：复用普通文件写入 / 删除的既有门禁顺序。 */
+async function gateSinglePatchPath(rawPath, kind, label) {
+  const patchBase = (() => {
+    const declared = hookInput && typeof hookInput.cwd === 'string'
+      ? hookInput.cwd.trim()
+      : '';
+    if (declared) {
+      try { return resolve(declared); } catch { /* fall through */ }
+    }
+    try { return resolve(process.cwd()); } catch { return PROJECT_DIR; }
+  })();
+  const normalized = normalizePatchPath(rawPath, patchBase);
+  if (normalized.error) {
+    block(
+      'apply_patch 目标路径不合法，已按 fail-closed 拦截。',
+      `目标: ${rawPath}`,
+      `原因: ${normalized.error}`
+    );
+  }
+  const rel = normalized.rel;
+  const deleteOp = kind === 'delete';
+  audit('APPLY_PATCH_BASE', patchBase);
+  audit('APPLY_PATCH_TARGET', `${kind}:${rel}`);
+
+  await concLockCheck(rel, deleteOp ? 'Delete' : 'Write');
+  await phaseAdvanceGuard(rel);
+
+  if (isStateYamlDirectWrite(rel)) {
+    audit('STATE_DIRECT_BLOCK', rel);
+    block(
+      'state.yaml 禁止直写（M2 起唯一写入通道 = state-apply.py）。',
+      `本次尝试: ${rel}`,
+      `替代命令: python ${IDE_DIR_TAG}/skills/iteration-workflow/scripts/state-apply.py <cmd> …`
+    );
+  }
+
+  const mirrorFace = otherSideMirrorFace(rel, deleteOp ? 'Delete' : 'Write');
+  if (mirrorFace) {
+    audit('MIRROR_WRITE_BLOCK', `[FIX-49] ${rel} (host=${HOST_IDE}, other=.${mirrorFace.ide})`);
+    block(
+      '镜像面文件（ACTIVE / state.yaml）不允许直写「非本宿主侧」。',
+      `目标: ${rel}（本侧 = ${IDE_DIR_TAG}）`
+    );
+  }
+
+  if (isAlwaysAllow(rel)) {
+    audit('APPLY_PATCH_RUNTIME_ALLOW', rel);
+    return;
+  }
+
+  if (deleteOp) await deleteGate([rel], label);
+
+  if (rel === HANDOFF_LOCK_REL) {
+    audit('HANDOFF_LOCK_REL', rel);
+    return;
+  }
+  const hLock = handoffLockActive();
+  if (hLock) {
+    block(
+      '当前有 headless 接管在运行，写入已暂停（防并发改同一迭代）。',
+      `接管 #${hLock.id} 起于 ${hLock.startedAt || '?'}`,
+      `本次尝试: ${rel}`
+    );
+  }
+
+  await gateCheck(rel);
+}
+
 async function gateCheck(fsPath, cmdCtx) {
   // ★ FIX-11：工作记忆写入/维护与迭代状态解耦（ACTIVE=none / 00 / 05 / 06 / 07 一并放行）。
   if (isMetaWriteExempt(fsPath)) {
     // ★ MAINT-3 P-5（2026-09-22）：MEMORY.md 写入侧配额守卫（fail-open；逃生口上游优先）
     memoryQuotaGuard(fsPath, toolName, hookInput);
     audit('META_ALLOW', fsPath);
-    process.exit(0);
+    return;
   }
 
   const activeFile = join(RUNTIME_DIR, 'ACTIVE');
@@ -1666,7 +1944,7 @@ async function gateCheck(fsPath, cmdCtx) {
     const noneHit = matchStageExempt('NONE', fsPath);
     if (noneHit) {
       audit('STAGE_ALLOW', `[NONE] ${fsPath} (pattern=${noneHit})`);
-      process.exit(0);
+      return;
     }
     if (cmdCtx) {
       // ★ FIX-46（2026-10-11）：headless 自身（PIVAS_HANDOFF_OWNER）在 none 态放行写类命令 ——
@@ -1677,7 +1955,7 @@ async function gateCheck(fsPath, cmdCtx) {
       //   headless job 自身，随 serve 进程注入）；01-07 阶段豁免表与阶段门均不变。
       if (handoffOwnerActive()) {
         audit('HANDOFF_OWNER_ALLOW', `[NONE-cmd] ${fsPath}`);
-        process.exit(0);
+        return;
       }
       block(
         '当前无活跃迭代：该命令含「写/删/变更」语义，已拒绝。',
@@ -1724,7 +2002,7 @@ async function gateCheck(fsPath, cmdCtx) {
     // ★ E-3（2026-09-30）：N-1 文件级白名单校验（纯增量拦截；未启用 ⇒ 逐字旧行为）
     const rawPath04 = String(fsPath || '');
     const isPseudoPath04 = rawPath04.startsWith('[');
-    const isDeleteTool04 = toolName === 'Delete' || toolName === 'delete_file' || toolName === 'delete_files';
+    const isDeleteTool04 = isDeleteSemantics();
     const wl = readDispatchWhitelist(stateContent);
     if (wl.state === 'ok' && !isPseudoPath04 && !isDeleteTool04) {
       // 项目外绝对路径（toProjectRelative 口径的 null 分支）⇒ 判越界拦（fail-closed；评审片 2 F7）
@@ -1749,7 +2027,7 @@ async function gateCheck(fsPath, cmdCtx) {
     if (isPseudoPath04 && gitChangeVerb(rawPath04.replace(/^\[CMD\]\s*/, '')).hit) {
       audit('E2_CMD_04_PASS', rawPath04.substring(0, 140));
     }
-    process.exit(0);
+    return;
   }
 
   // ★ FIX-12②（2026-09-17）：05/06/07 阶段化文档豁免（本职产出放行 + STAGE_ALLOW 审计留痕）。
@@ -1758,7 +2036,7 @@ async function gateCheck(fsPath, cmdCtx) {
   const stagePattern = matchStageExempt(currentPhase, fsPath);
   if (stagePattern) {
     audit('STAGE_ALLOW', `[${currentPhase}] ${fsPath} (pattern=${stagePattern})`);
-    process.exit(0);
+    return;
   }
 
   // 01-03 阶段：窄放行——仅豁免目录可写
@@ -1775,7 +2053,7 @@ async function gateCheck(fsPath, cmdCtx) {
         if (fsPath.startsWith(pattern) || fsPath.includes('/' + pattern)) {
           // ★ FIX-23 配套：放行留痕（与 05/06/07 的 STAGE_ALLOW 对齐，便于事后回溯）
           audit('EXEMPT_ALLOW', `[${currentPhase}] ${fsPath} (pattern=${pattern})`);
-          process.exit(0);
+          return;
         }
       }
       // ★ E-6（2026-10-02 · R-14）：仅 .md 的放行目录（`docs/requirements/iteration-context/`）
@@ -1783,7 +2061,7 @@ async function gateCheck(fsPath, cmdCtx) {
         for (const pattern of EXEMPT_PATHS_MD_ONLY) {
           if (fsPath.startsWith(pattern) || fsPath.includes('/' + pattern)) {
             audit('EXEMPT_ALLOW', `[${currentPhase}] ${fsPath} (pattern=${pattern} · md-only)`);
-            process.exit(0);
+            return;
           }
         }
       }
@@ -1907,7 +2185,7 @@ function hasTraversal(p) {
  */
 function otherSideMirrorFace(relPath, tool) {
   if (!HOST_IDE) return null;                                    // 身份未解析（已 fail-closed 前置）
-  if (tool === 'Delete' || tool === 'delete_file' || tool === 'delete_files') return null;
+  if (isDeleteSemantics(tool)) return null;
   const raw = String(relPath || '');
   if (!raw || raw.startsWith('[')) return null;                  // Bash 伪路径不参与（口径同 matchStageExempt）
   const p = raw.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -1984,7 +2262,7 @@ function isDeleteExempt(relPath) {
 }
 
 /** 绝对/相对路径 → 项目相对路径；项目外绝对路径返回 null */
-function toProjectRelative(p) {
+function toProjectRelative(p, baseDir = PROJECT_DIR) {
   const s = String(p || '').replace(/\\/g, '/').trim().replace(/^["']|["']$/g, '');
   if (!s) return null;
   if (/^[a-zA-Z]:\//.test(s) || s.startsWith('//')) {
@@ -1994,7 +2272,16 @@ function toProjectRelative(p) {
     if (low.startsWith(base + '/')) return s.slice(base.length + 1);
     return null;
   }
-  return s.replace(/^\.?\/+/, '');
+  const root = resolve(PROJECT_DIR);
+  let abs;
+  try {
+    abs = resolve(String(baseDir || PROJECT_DIR), s);
+  } catch {
+    return null;
+  }
+  const rel = relative(root, abs);
+  if (!rel || /^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) return null;
+  return rel.replace(/\\/g, '/');
 }
 
 /**

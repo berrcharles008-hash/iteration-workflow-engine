@@ -79,7 +79,8 @@
   → 失败回滚(本侧 state + ACTIVE) → 自留痕(write-claims.jsonl + gate-audit.log STATE_APPLY) → 释放锁
 
 ★ FIX-49（2026-10-15 实施 · 四件套 v2.4 · 用户裁定 R1/R9）:
-  canonical = **当前宿主侧**（CodeBuddy → .codebuddy；Claude Code → .claude），宿主身份四级解析
+  canonical = **当前宿主侧**（CodeBuddy → .codebuddy；Claude Code → .claude；Codex → .codex），
+  宿主身份四级解析
   （STATE_APPLY_SIDE[仅测试/演练] > GATE_HOST_IDE[shim 注入] > *_PROJECT_DIR env > 脚本自身位置）；
   解析失败 = **fail-closed（rc=2）**，不做"猜一侧"兜底（R1）。
   **单写本侧**：写路径零跨侧触碰（原「双副本写 + 回落护栏 + 强制镜像」随 R3/R37 一并作废）——
@@ -137,7 +138,8 @@ ALLOWED_CONFIRM_BY = ('qq#', 'ide', 'handoff', 'bypass')
 #     ③ quote 点名 ask#N / 答案#N / qq#N，而该答案文件 allowed=false ⇒ 拒绝（无授权答复不能充当确认来源）。
 #   ★ 不收紧 ALLOWED_CONFIRM_BY：`by:"ide"` = 用户在本会话直接发言，是最主要的合法路径
 #     （state-protocol §3.3；run-state-tests T6 断言其 rc=0），移除会逼出 bypass 滥用。
-ANSWER_SIDES = ('codebuddy', 'claude')
+HOST_SIDES = ('codebuddy', 'claude', 'codex')
+ANSWER_SIDES = HOST_SIDES
 QUOTE_META_RE = re.compile(r'(answer[A-Za-z]*\s*=|\ballowed\s*=|answerKind)', re.I)
 QUOTE_ASK_RE = re.compile(r'(?:ask\s*#|答案\s*#|qq\s*#)\s*(\d+)', re.I)
 
@@ -201,8 +203,10 @@ def rt(ide):
 
 def norm_ide(v):
     """宿主侧名归一（白名单；未知值一律视为未解析）—— 与 gate-check.mjs normalizeHostIde 对称（R2/R27）"""
-    s = (v or '').strip().lstrip('.')
-    return s if s in ('codebuddy', 'claude') else ''
+    s = (v or '').strip().lstrip('.').lower()
+    if s in ('codex-cli', 'openai-codex'):
+        return 'codex'
+    return s if s in HOST_SIDES else ''
 
 
 def resolve_side():
@@ -211,7 +215,7 @@ def resolve_side():
     ① `STATE_APPLY_SIDE` —— 测试/演练显式口（★ R44 加固：须与 `GATE_TEST_SANDBOX=1` 或
        `STATE_APPLY_ROOT` 同现才生效；否则**忽略并告警**，防生产环境残留变量静默改写 canonical）
     ② `GATE_HOST_IDE` —— hook shim 注入（shim 位置 = 宿主位置）
-    ③ 环境变量 `CODEBUDDY_PROJECT_DIR` > `CLAUDE_PROJECT_DIR`
+    ③ 环境变量 `CODEBUDDY_PROJECT_DIR` > `CLAUDE_PROJECT_DIR` > `CODEX_PROJECT_DIR`
     ④ 脚本自身位置（…/<IDE>/skills/iteration-workflow/scripts/state-apply.py → parents[3]）
     """
     explicit = norm_ide(os.environ.get('STATE_APPLY_SIDE'))
@@ -227,6 +231,8 @@ def resolve_side():
         return 'codebuddy'
     if os.environ.get('CLAUDE_PROJECT_DIR'):
         return 'claude'
+    if os.environ.get('CODEX_PROJECT_DIR'):
+        return 'codex'
     try:
         return norm_ide(SELF.parents[3].name)      # 片1 2a 已核：parents[3] = <IDE> 目录
     except Exception:
@@ -1299,7 +1305,7 @@ def main():
     #     `scripts/sync-runtime.py` 显式执行；β 态（ACTIVE 有值但 state 缺失）⇒ 上层门禁拦截
     #     （gate ③-2b 提示跑 sync）。
     canon = resolve_side()
-    if canon not in ('codebuddy', 'claude'):
+    if canon not in HOST_SIDES:
         msg = ('[state-apply][FIX-49] 宿主身份解析失败（STATE_APPLY_SIDE/GATE_HOST_IDE/'
                '*_PROJECT_DIR env/脚本自身位置四级均不可识别）——R1 裁定不做兜底，fail-closed（rc=2）；'
                '请排查运行环境而非"猜一侧"。\n')

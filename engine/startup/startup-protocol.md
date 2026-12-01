@@ -18,15 +18,15 @@
 - ITERATIONS_DIR  = {PROJECT_ROOT}/{paths.docs_iterations}
 - SPECS_DIR       = {PROJECT_ROOT}/{paths.specs_dir}
 - KB_DIR          = {PROJECT_ROOT}/{paths.kb_dir}
-- IDE             = {当前宿主 IDE 目录：CodeBuddy → .codebuddy；Claude Code → .claude}
+- IDE             = {当前宿主 IDE 目录：CodeBuddy → .codebuddy；Claude Code → .claude；Codex → .codex}
 ```
 
 > 后续所有步骤读取 engine/ 或 project/ 文件时，Agent 在内存中将 `{{占位符}}` 替换为以上具体值（变量注入协议详见 `engine/context/template-injection.md`），**绝不输出占位符字符串本身**。`{{KB_DIR}}` 指向活文档知识库（L1/L2/L3），与冻结态 `{{SPECS_DIR}}` 分离。若 `{{KB_DIR}}` 下的知识库文件不存在，可执行 `python scripts/gen-knowledge-base.py` 生成。
 
 **★ `{IDE}` 单花括号占位符解析约定（2026-09-29 新增；引擎文档 `{IDE}/…` 一律按此解析）**：
 
-1. `{IDE}` = 当前宿主 IDE 目录（= 上表 `IDE` 值）。取值表本轮承诺 **CodeBuddy `.codebuddy` / Claude Code `.claude`** 两值；
-   Cursor `.cursor` / Codex `.codex` 已被 hook 识别，但**不承诺**其引擎副本存在。
+1. `{IDE}` = 当前宿主 IDE 目录（= 上表 `IDE` 值）。取值表本轮承诺 **CodeBuddy `.codebuddy` / Claude Code `.claude` / Codex `.codex`** 三值；
+   Cursor `.cursor` 已被 hook 识别，但当前**不承诺**其引擎副本存在。Codex 副本由 `adapters/codex/` 接入，Codex Team Agent 子代理语义尚未适配。
 2. 实现层路径白名单**必须逐宿主枚举**（`engine/gate/gate-check.mjs` 的数组字面量），故**不变量化**；`{IDE}` 仅用于文档指代，
    读到「实现未跟随文档」时按本理解读，不得据此改 hook。
    ★ **2026-10-11 FIX-49 起该禁令解除**（2026-10-15 实施）：宿主侧解析已在实现层落地

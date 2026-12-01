@@ -277,7 +277,14 @@ if [ -n "$HOOK_TARGET" ]; then
             echo "  Update ~/.cursor/hooks.json to reference this script."
             ;;
         codex)
-            echo "  ✅ Codex Hook installed to $HOOK_TARGET"
+            # ★ CODEX-ADAPTER 补救二（2026-12-01）：本脚本只复制文件、**不写** .codex/hooks.json ⇒
+            #   原「✅ installed」是假绿（Hook 文件在位但宿主永不调用 = 门禁静默失效）。
+            echo "  ⚠ Codex Hook file copied to $HOOK_TARGET — registration NOT done: gate is INACTIVE."
+            echo "     Codex only triggers hooks listed in <project>/.codex/hooks.json (absolute path required):"
+            echo "       node \"$HOOK_TARGET/gate-check.mjs\""
+            echo "     Action: add that command under hooks.PreToolUse[].hooks[] manually,"
+            echo "             or run scripts/install.ps1 on Windows (Step 4b registers it idempotently)."
+            echo "     Until then every Codex tool call bypasses the gate."
             ;;
         *)
             echo "  ✅ $DETECTED_IDE Hook installed to $HOOK_TARGET"

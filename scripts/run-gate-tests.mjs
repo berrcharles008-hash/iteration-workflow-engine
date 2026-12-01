@@ -24,7 +24,7 @@ const SKILL_ROOT = join(__dirname, '..');
 // ── 参数解析 ──────────────────────────────────────────
 // --project-root <path>  用指定项目根（默认为隔离沙箱）
 // --runtime-dir  <path>  指定 ACTIVE/state.yaml 读写目录
-// --ide <name>           claude-code | codebuddy（默认自动）
+// --ide <name>           claude-code | codebuddy | codex（默认自动）
 // --quick                install 脚本会传入，接受（仅精简明细输出）
 // --json <path>          ★ 2026-10-24（G10/A10 迭代 T0-0）：把逐条结果落 JSON，
 //                        供「shadow 前后 63 例判定逐条一致」（判据 #8）机械对账；
@@ -61,9 +61,18 @@ function resolveHook() {
   const projReal = REAL_PROJECT_DIR
     || process.env.CODEBUDDY_PROJECT_DIR
     || process.env.CLAUDE_PROJECT_DIR
+    || process.env.CODEX_PROJECT_DIR
+    || process.env.GATE_PROJECT_DIR
     || process.cwd();
-  const ide = IDE_ARG || (process.env.CODEBUDDY_PROJECT_DIR ? 'codebuddy' : 'claude-code');
-  const ordered = ide === 'codebuddy' ? ['.codebuddy', '.claude'] : ['.claude', '.codebuddy'];
+  const ide = IDE_ARG
+    || (process.env.CODEBUDDY_PROJECT_DIR
+      ? 'codebuddy'
+      : (process.env.CODEX_PROJECT_DIR ? 'codex' : 'claude-code'));
+  const ordered = ide === 'codebuddy'
+    ? ['.codebuddy', '.claude', '.codex']
+    : (ide === 'codex'
+      ? ['.codex', '.codebuddy', '.claude']
+      : ['.claude', '.codebuddy', '.codex']);
   for (const d of ordered) {
     const p = join(projReal, d, 'hooks', 'gate-check.mjs');
     if (existsSync(p)) return p;
@@ -123,7 +132,16 @@ const TEST_ITERATION_ID = 'selftest-gate-regression';
 //   用「部署布局」形态 `{PROJECT_DIR}/{IDE}/skills/iteration-workflow/runtime/` —— 与真实项目一致；
 //   ALWAYS_ALLOW 的段字面量 `/skills/iteration-workflow/runtime/` 正是按该形态匹配**绝对路径**的。
 const PROJ_ABS = PROJECT_DIR.replace(/\\/g, '/');
-const RT_ABS = `${PROJ_ABS}/.codebuddy/skills/iteration-workflow/runtime`;
+const HOST_DOT = IDE_ARG === 'codex'
+  ? '.codex'
+  : (IDE_ARG === 'claude-code' ? '.claude' : (IDE_ARG === 'cursor' ? '.cursor' : '.codebuddy'));
+const HOST_IDE = HOST_DOT.slice(1);
+const PEER_DOT = HOST_DOT === '.codebuddy' ? '.claude' : '.codebuddy';
+const PEER_IDE = PEER_DOT.slice(1);
+const HOST_PROJECT_ENV = HOST_IDE === 'codex'
+  ? 'CODEX_PROJECT_DIR'
+  : (HOST_IDE === 'claude' ? 'CLAUDE_PROJECT_DIR' : 'CODEBUDDY_PROJECT_DIR');
+const RT_ABS = `${PROJ_ABS}/${HOST_DOT}/skills/iteration-workflow/runtime`;
 
 // ── 夹具同源（★ G10 · 2026-10-24 · 迭代 2026-10-24-001）────────────
 // 原先 40 处项目 token 写死在用例里 ⇒ 换项目必假红（06T 组 8 例尤甚）。
@@ -132,7 +150,8 @@ const RT_ABS = `${PROJ_ABS}/.codebuddy/skills/iteration-workflow/runtime`;
 const MANIFEST_CFG = (() => {
   try {
     const base = REAL_PROJECT_DIR || process.env.CODEBUDDY_PROJECT_DIR
-      || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+      || process.env.CLAUDE_PROJECT_DIR || process.env.CODEX_PROJECT_DIR
+      || process.env.GATE_PROJECT_DIR || process.cwd();
     return loadProjectConfig(base).cfg || {};
   } catch {
     return {};
@@ -410,11 +429,106 @@ const TESTS = [
     '01', `foreach { Remove-Item }`, 2),
 ];
 
+// ── AP：Codex apply_patch 门禁（仅 --ide codex 注册，避免污染既有宿主基线）──
+//   载荷与 Codex PreToolUse 实态一致：tool_name=apply_patch + tool_input.command。
+//   ★ 任何一个文件操作越界都必须整包拦截；解析失败（空/畸形/未知操作头）同样 fail-closed。
+if (IDE_ARG === 'codex') {
+  // 子目录 cwd 必须真实存在，才能覆盖 Codex「从子目录启动」的会话形态。
+  mkdirSync(join(PROJECT_DIR, F.biz), { recursive: true });
+  const patchText = (lines) => ['*** Begin Patch', ...lines, '*** End Patch'].join('\n');
+  const addFile = (file, body = '+x') => patchText([`*** Add File: ${file}`, body]);
+  const updateFile = (file) => patchText([`*** Update File: ${file}`, '@@', '-old', '+new']);
+  const deleteFile = (file) => patchText([`*** Delete File: ${file}`]);
+  const moveFile = (from, to) => patchText([
+    `*** Update File: ${from}`,
+    `*** Move to: ${to}`,
+    '@@',
+    '-old',
+    '+new',
+  ]);
+  const apCase = (id, name, phase, active, patch, expectExit, extra = {}) => ({
+    id, name, phase, active,
+    stdin: JSON.stringify({ tool_name: 'apply_patch', tool_input: { command: patch } }),
+    expectExit, expectBlock: expectExit === 2,
+    ...extra,
+  });
+  const deleteTarget = `${F.biz}/delete-me.js`;
+  TESTS.push(
+    apCase('AP-04-ADD', '04阶段 apply_patch 新增业务代码 → 放行',
+      '04', true, addFile(`${F.biz}/ap-add.js`), 0),
+    apCase('AP-NONE-ADD', '无活跃迭代 apply_patch 新增业务代码 → 拦截',
+      '', false, addFile(`${F.biz}/ap-none.js`), 2),
+    apCase('AP-01-UPD-BIZ', '01阶段 apply_patch 改业务代码 → 拦截',
+      '01', true, updateFile(`${F.biz}/ap-update.js`), 2),
+    apCase('AP-01-UPD-DOC', '01阶段 apply_patch 改迭代文档 → 放行',
+      '01', true, updateFile(`${F.iterDir}/ap-note.md`), 0),
+    apCase('AP-04-DEL-BLOCK', '04阶段 apply_patch 删业务文件(无 delete_allow) → 拦截',
+      '04', true, deleteFile(deleteTarget), 2),
+    apCase('AP-04-DEL-ALLOW', '04阶段 apply_patch 删业务文件(有 delete_allow) → 放行',
+      '04', true, deleteFile(deleteTarget), 0, {
+        stateExtra: `delete_allow:\n  - path: "${deleteTarget}"`,
+      }),
+    apCase('AP-STATE-UPD', 'apply_patch 直接改 state.yaml → 拦截',
+      '04', true, updateFile(`runtime/${TEST_ITERATION_ID}.state.yaml`), 2),
+    apCase('AP-RUNTIME-WRITE', '01阶段 apply_patch 写 runtime/ → 放行',
+      '01', true, addFile('.codex/skills/iteration-workflow/runtime/ap-temp.txt'), 0),
+    apCase('AP-EMPTY', 'apply_patch 空包(无文件操作) → 拦截',
+      '04', true, patchText([]), 2),
+    apCase('AP-MALFORMED', 'apply_patch 缺 End Patch → 拦截',
+      '04', true, '*** Begin Patch\n*** Add File: front-end/ap-bad.js\n+x', 2),
+    apCase('AP-UNKNOWN-OP', 'apply_patch 未知操作头 → 拦截',
+      '04', true, patchText(['*** Rename File: front-end/ap-rename.js']), 2),
+    apCase('AP-MOVE-BLOCK', '04阶段 apply_patch Move 源未登记 delete_allow → 拦截',
+      '04', true, moveFile(`${F.biz}/ap-old.js`, `${F.biz}/ap-new.js`), 2),
+    apCase('AP-MOVE-DST-BLOCK', '01阶段 apply_patch Move 源已登记但目标业务写 → 拦截',
+      '01', true, moveFile(`${F.biz}/ap-old.js`, `${F.biz}/ap-new.js`), 2, {
+        stateExtra: `delete_allow:\n  - path: "${F.biz}/ap-old.js"`,
+      }),
+    apCase('AP-MIXED-BLOCK', '01阶段 apply_patch 多操作含越界业务写 → 整包拦截',
+      '01', true, patchText([
+        `*** Add File: ${F.iterDir}/ap-mixed-ok.md`,
+        '+x',
+        `*** Update File: ${F.biz}/ap-mixed-blocked.js`,
+        '@@',
+        '-old',
+        '+new',
+      ]), 2),
+    apCase('AP-01-CODEX-SKILL', '01阶段 apply_patch 改 Codex Skill 自身 → 放行',
+      '01', true, updateFile('.codex/skills/iteration-workflow/engine/test.txt'), 0),
+    apCase('AP-TRAVERSAL', 'apply_patch 路径穿越写业务目录 → 拦截',
+      '01', true, addFile(`${F.iterDir}/../../${F.biz}/ap-jump.js`), 2),
+    apCase('AP-ROOT-SLASH', 'apply_patch 根相对路径 / 逃逸 → 拦截',
+      '04', true, addFile('/ap-root.js'), 2),
+    apCase('AP-ROOT-BACKSLASH', 'apply_patch 根相对路径 \\ 逃逸 → 拦截',
+      '04', true, addFile('\\ap-root.js'), 2),
+    apCase('AP-SUBDIR-REL-BLOCK', 'apply_patch 从子目录写 docs/… → 按会话 cwd 解析后拦截',
+      '', false, addFile('docs/requirements/ap-subdir-business.js'), 2, {
+        stdin: JSON.stringify({
+          tool_name: 'apply_patch',
+          cwd: join(PROJECT_DIR, F.biz),
+          tool_input: { command: addFile('docs/requirements/ap-subdir-business.js') },
+        }),
+      }),
+    apCase('AP-SUBDIR-PARENT-ALLOW', 'apply_patch 从子目录写 ../docs/… → 解析后放行',
+      '', false, addFile(`../${F.iterDir}/ap-subdir-ok.md`), 0, {
+        stdin: JSON.stringify({
+          tool_name: 'apply_patch',
+          cwd: join(PROJECT_DIR, F.biz),
+          tool_input: { command: addFile(`../${F.iterDir}/ap-subdir-ok.md`) },
+        }),
+      }),
+    apCase('AP-SUBDIR-PROCESS-CWD', 'apply_patch 无 hook cwd 时按进程 cwd 解析（子目录）→ 拦截',
+      '', false, addFile('docs/requirements/ap-subdir-process.js'), 2, {
+        cwdOverride: join(PROJECT_DIR, F.biz),
+      }),
+  );
+}
+
 // ── S8：阶段推进留痕观测（RESUME-3 批次 3 路线 I · ALLOW+NOTIFY · 2026-10-01）──
   // 写 state.yaml 且 current_phase 变更：观测态一律放行（exit 0），QQ 告警在沙箱内静默
   // （notifyPhaseGuard 见 GATE_TEST_RUNTIME_DIR ⇒ 仅 audit 留痕）。断言重点是「不误拦」。
   {
-    const rtRel = '.codebuddy/skills/iteration-workflow/runtime/' + TEST_ITERATION_ID + '.state.yaml';
+    const rtRel = HOST_DOT + '/skills/iteration-workflow/runtime/' + TEST_ITERATION_ID + '.state.yaml';
     TESTS.push(
       { // S8a: 推进无留痕 → 放行 + 告警（观测态核心语义）
         id: 'S8a', name: '阶段推进(04→05)无 phase_confirm → 放行(观测态告警)',
@@ -577,25 +691,25 @@ const TESTS = [
 // ★ 整组跳过 = 该组**全部** id 都未注册，含条件入列的 SHIM-1（实测校准：写 2 会少记 1，
 //   非项目布局下 99−14=85 ≠ 实际注册 84）；项目布局但无实现时 SHIM-1 走下方 else 分支单记 +1。
 const SHIM_GROUP_SKIP = 3;    // SHIM-1/2/3
-const HOST_GROUP_SKIP = 12;   // H1~H11 + H10b
+const HOST_GROUP_SKIP = 13;   // H1~H12 + H10b
 let SKIPPED = 0;
 if (!IS_PROJECT_LAYOUT) {
   console.log('  [SHIM] ⏭ 非项目布局（HOOK 不在 <proj>/.{ide}/hooks/）⇒ 整组 SKIP（不计入分母）');
   SKIPPED += SHIM_GROUP_SKIP;
 }
 if (IS_PROJECT_LAYOUT) {
-  const implRel = join('.codebuddy', 'skills', 'iteration-workflow', 'engine', 'gate', 'gate-check.mjs');
-  const implProj = dirname(dirname(dirname(HOOK)));   // 项目布局：<proj>/.codebuddy/hooks/x → <proj>
+  const implRel = join(HOST_DOT, 'skills', 'iteration-workflow', 'engine', 'gate', 'gate-check.mjs');
+  const implProj = dirname(dirname(dirname(HOOK)));   // 项目布局：<proj>/.{ide}/hooks/x → <proj>
   const mkShimSb = (n) => {
     const sb = join(SANDBOX, n);
-    mkdirSync(join(sb, '.codebuddy', 'hooks'), { recursive: true });
-    copyFileSync(HOOK, join(sb, '.codebuddy', 'hooks', 'gate-check.mjs'));
+    mkdirSync(join(sb, HOST_DOT, 'hooks'), { recursive: true });
+    copyFileSync(HOOK, join(sb, HOST_DOT, 'hooks', 'gate-check.mjs'));
     return sb;
   };
   const sbEmpty = mkShimSb('shim-empty');             // ② 无 .git 且无实现（负向）
   const sbBad = mkShimSb('shim-bad');                 // ③ .git 内容损坏 → 反推失败回落
   writeFileSync(join(sbBad, '.git'), 'not-a-gitdir-line\n', 'utf-8');
-  const shimOf = (sb) => join(sb, '.codebuddy', 'hooks', 'gate-check.mjs');
+  const shimOf = (sb) => join(sb, HOST_DOT, 'hooks', 'gate-check.mjs');
   const passInput = JSON.stringify({ tool_name: 'write_to_file', tool_input: { filePath: `${F.biz}/y.js` } });
   const cases = [
     { // ② 候选全空 → fail-closed（负向对照）
@@ -615,11 +729,28 @@ if (IS_PROJECT_LAYOUT) {
     const sbWt = mkShimSb('shim-wt');
     writeFileSync(join(sbWt, '.git'),
       'gitdir: ' + implProj.replace(/\\/g, '/') + '/.git/worktrees/fake-selftest\n', 'utf-8');
+    if (IDE_ARG === 'codex') {
+      const rt = join(sbWt, HOST_DOT, 'skills', 'iteration-workflow', 'runtime');
+      mkdirSync(rt, { recursive: true });
+      writeFileSync(join(rt, 'ACTIVE'), TEST_ITERATION_ID + '\n', 'utf-8');
+      writeFileSync(join(rt, TEST_ITERATION_ID + '.state.yaml'),
+        'iteration_status: "active"\ncurrent_phase: "04"\n', 'utf-8');
+    }
     cases.unshift({
       id: 'SHIM-1', name: 'shim worktree 反推命中主仓库实现 → 放行(0)',
       phase: '04', active: true,
+      ...(IDE_ARG === 'codex' ? { hostMode: true, cwdOverride: sbWt } : {}),
       hookOverride: shimOf(sbWt), projectDirOverride: sbWt, stdin: passInput,
-      expectExit: 0, expectBlock: false
+      expectExit: 0, expectBlock: false,
+      ...(IDE_ARG === 'codex' ? {
+        assert: () => {
+          const auditFile = join(sbWt, HOST_DOT, 'skills', 'iteration-workflow', 'runtime', 'gate-audit.log');
+          const audit = existsSync(auditFile) ? readFileSync(auditFile, 'utf-8') : '';
+          const ok = audit.includes('host=codex')
+            && audit.includes('runtime=' + HOST_DOT + '/skills/iteration-workflow/runtime');
+          return { ok, detail: 'audit host=codex/runtime=' + HOST_DOT + ' = ' + ok };
+        },
+      } : {}),
     });
   } else {
     console.log('  [SHIM] ⚠ 未能定位项目实现（' + join(implProj, implRel) + '），SHIM-1 跳过（SHIM-2/3 仍跑）');
@@ -632,10 +763,11 @@ if (IS_PROJECT_LAYOUT) {
 //   背景：改造前 51 例**全部**经 `GATE_TEST_RUNTIME_DIR` 短路 + harness 强制注入 PROJECT_DIR env
 //   ⇒ 宿主解析三层（注入/环境/自身位置）零覆盖（三处假绿，R1/R18）。
 //   判据设计（SENTINEL，P2）：两侧 runtime 同置 ACTIVE + state，但**阶段不同** ——
-//     本侧 `.codebuddy` = `04`（写业务码放行）/ 另一侧 `.claude` = `01`（写业务码拦截）
+//     本宿主侧 = `04`（写业务码放行）/ 对照侧 = `01`（写业务码拦截）
 //     ⇒ **exit code 即可判定"读的是哪一侧"**（0=读本侧 / 2=读另一侧）。
-//   组内统一**白名单式清 4 变量**：GATE_TEST_RUNTIME_DIR（第一优先级短路）/ GATE_HOST_IDE /
-//     CODEBUDDY_PROJECT_DIR / CLAUDE_PROJECT_DIR（身份源）—— 随后各用例按需显式设置（hostEnv）。
+//   组内统一**白名单式清身份变量**：GATE_TEST_RUNTIME_DIR（第一优先级短路）/ GATE_HOST_IDE /
+//     CODEBUDDY_PROJECT_DIR / CLAUDE_PROJECT_DIR / CODEX_PROJECT_DIR / GATE_PROJECT_DIR
+//     —— 随后各用例按需显式设置（hostEnv）。
 if (!IS_PROJECT_LAYOUT) {
   console.log('  [HOST] ⏭ 非项目布局（HOOK 不在 <proj>/.{ide}/hooks/）⇒ 整组 SKIP（不计入分母）');
   SKIPPED += HOST_GROUP_SKIP;
@@ -644,15 +776,15 @@ if (IS_PROJECT_LAYOUT) {
   const HOST_SB = join(SANDBOX, 'host');
   const RUNTIME_REL = join('skills', 'iteration-workflow', 'runtime');
   const IMPL_IN_SIDE = join('skills', 'iteration-workflow', 'engine', 'gate', 'gate-check.mjs');
-  const IMPL_SRC = join(dirname(dirname(dirname(HOOK))), '.codebuddy', IMPL_IN_SIDE);  // 项目实现（真源）
+  const IMPL_SRC = join(dirname(dirname(dirname(HOOK))), HOST_DOT, IMPL_IN_SIDE);  // 项目实现（真源）
   const HAS_IMPL = existsSync(IMPL_SRC);
   const SENTINEL_ID = 'SENTINEL-ITER';
   const BIZ = JSON.stringify({ tool_name: 'write_to_file', tool_input: { filePath: `${F.biz}/y.js` } });
 
-  /** 建 HOST 隔离小根；spec = { '.codebuddy': {phase, seed, rt}, '.claude': {...} } */
+  /** 建 HOST 隔离小根；spec = { [本宿主侧]: {phase, seed, rt}, [对照侧]: {...} } */
   const mkHost = (name, spec) => {
     const sb = join(HOST_SB, name);
-    for (const dot of ['.codebuddy', '.claude']) {
+    for (const dot of [HOST_DOT, PEER_DOT]) {
       const cfg = spec[dot];
       if (!cfg) continue;
       if (cfg.rt === false) continue;
@@ -665,7 +797,7 @@ if (IS_PROJECT_LAYOUT) {
     }
     return sb;
   };
-  const BOTH = { '.codebuddy': { phase: '04' }, '.claude': { phase: '01' } };
+  const BOTH = { [HOST_DOT]: { phase: '04' }, [PEER_DOT]: { phase: '01' } };
   const auditPath = (sb, dot) => join(sb, dot, RUNTIME_REL, 'gate-audit.log');
   const auditText = (sb, dot) => (existsSync(auditPath(sb, dot)) ? readFileSync(auditPath(sb, dot), 'utf-8') : '');
   const auditCount = (sb, dot) => auditText(sb, dot).split('\n').filter(Boolean).length;
@@ -685,7 +817,7 @@ if (IS_PROJECT_LAYOUT) {
     }
     return dstFile;
   };
-  /** 把实现副本装到指定侧（用于「实现自身位置」层：5 级上溯 = `.codebuddy`/`.claude`） */
+  /** 把实现副本装到指定侧（用于「实现自身位置」层：5 级上溯 = 宿主目录） */
   const mkImplIn = (sb, dot) => copyImplSet(join(sb, dot, IMPL_IN_SIDE));
   /** 把实现副本装到**不可识别**目录（`_impl` ⇒ 身份层③ 失效；用于测 ①② 层与 H11） */
   const mkImplForeign = (sb) => copyImplSet(join(sb, '_impl', IMPL_IN_SIDE));
@@ -700,13 +832,13 @@ if (IS_PROJECT_LAYOUT) {
     {
       const sb = mkHost('h1', BOTH);
       cases.push({
-        id: 'H1', name: 'HOST 注入=codebuddy → 读 .codebuddy(04) 放行(0)',
+        id: 'H1', name: `HOST 注入=${HOST_IDE} → 读 ${HOST_DOT}(04) 放行(0)`,
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: IMPL_SRC, stdin: BIZ, expectExit: 0,
-        hostEnv: { GATE_HOST_IDE: 'codebuddy' },
+        hostEnv: { GATE_HOST_IDE: HOST_IDE },
         assert: () => ({
-          ok: auditText(sb, '.codebuddy').includes('host=codebuddy') && auditCount(sb, '.claude') === 0,
-          detail: 'cb=' + auditCount(sb, '.codebuddy') + ' cl=' + auditCount(sb, '.claude'),
+          ok: auditText(sb, HOST_DOT).includes('host=' + HOST_IDE) && auditCount(sb, PEER_DOT) === 0,
+          detail: HOST_DOT + '=' + auditCount(sb, HOST_DOT) + ' ' + PEER_DOT + '=' + auditCount(sb, PEER_DOT),
         }),
       });
     }
@@ -714,27 +846,27 @@ if (IS_PROJECT_LAYOUT) {
     {
       const sb = mkHost('h2', BOTH);
       cases.push({
-        id: 'H2', name: 'HOST 注入=claude → 读 .claude(01) 拦截(2)',
+        id: 'H2', name: `HOST 注入=${PEER_IDE} → 读 ${PEER_DOT}(01) 拦截(2)`,
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: IMPL_SRC, stdin: BIZ, expectExit: 2,
-        hostEnv: { GATE_HOST_IDE: 'claude' },
+        hostEnv: { GATE_HOST_IDE: PEER_IDE },
         assert: () => ({
-          ok: auditText(sb, '.claude').includes('host=claude') && auditCount(sb, '.codebuddy') === 0,
-          detail: 'cb=' + auditCount(sb, '.codebuddy') + ' cl=' + auditCount(sb, '.claude'),
+          ok: auditText(sb, PEER_DOT).includes('host=' + PEER_IDE) && auditCount(sb, HOST_DOT) === 0,
+          detail: HOST_DOT + '=' + auditCount(sb, HOST_DOT) + ' ' + PEER_DOT + '=' + auditCount(sb, PEER_DOT),
         }),
       });
     }
-    // H3 环境变量层（CODEBUDDY_PROJECT_DIR）—— 实现装在不可识别目录 ⇒ 层③ 失效，只剩 ②
+    // H3 环境变量层（宿主项目根 env）—— 实现装在不可识别目录 ⇒ 层③ 失效，只剩 ②
     {
       const sb = mkHost('h3', BOTH);
       cases.push({
-        id: 'H3', name: 'HOST 无注入+CODEBUDDY_PROJECT_DIR → codebuddy(0)',
+        id: 'H3', name: `HOST 无注入+${HOST_PROJECT_ENV} → ${HOST_IDE}(0)`,
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: mkImplForeign(sb), stdin: BIZ, expectExit: 0,
-        hostEnv: { CODEBUDDY_PROJECT_DIR: sb },
+        hostEnv: { [HOST_PROJECT_ENV]: sb },
         assert: () => ({
-          ok: auditText(sb, '.codebuddy').includes('host=codebuddy') && auditCount(sb, '.claude') === 0,
-          detail: 'cb=' + auditCount(sb, '.codebuddy') + ' cl=' + auditCount(sb, '.claude'),
+          ok: auditText(sb, HOST_DOT).includes('host=' + HOST_IDE) && auditCount(sb, PEER_DOT) === 0,
+          detail: HOST_DOT + '=' + auditCount(sb, HOST_DOT) + ' ' + PEER_DOT + '=' + auditCount(sb, PEER_DOT),
         }),
       });
     }
@@ -742,50 +874,50 @@ if (IS_PROJECT_LAYOUT) {
     {
       const sb = mkHost('h4', BOTH);
       cases.push({
-        id: 'H4', name: 'HOST 全清 env → 实现自身位置层 ⇒ codebuddy(0)',
+        id: 'H4', name: `HOST 全清 env → 实现自身位置层 ⇒ ${HOST_IDE}(0)`,
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
-        hookOverride: mkImplIn(sb, '.codebuddy'), stdin: BIZ, expectExit: 0,
+        hookOverride: mkImplIn(sb, HOST_DOT), stdin: BIZ, expectExit: 0,
         assert: () => ({
-          ok: auditText(sb, '.codebuddy').includes('host=codebuddy') && auditCount(sb, '.claude') === 0,
-          detail: 'cb=' + auditCount(sb, '.codebuddy') + ' cl=' + auditCount(sb, '.claude'),
+          ok: auditText(sb, HOST_DOT).includes('host=' + HOST_IDE) && auditCount(sb, PEER_DOT) === 0,
+          detail: HOST_DOT + '=' + auditCount(sb, HOST_DOT) + ' ' + PEER_DOT + '=' + auditCount(sb, PEER_DOT),
         }),
       });
     }
     // H5 身份已知 + 本侧 runtime 缺失 ⇒ **不消费另一侧**（fail-closed 分支；另一侧是 04 放行态）
     {
-      const sb = mkHost('h5', { '.claude': { phase: '04' } });
+      const sb = mkHost('h5', { [PEER_DOT]: { phase: '04' } });
       cases.push({
         id: 'H5', name: 'HOST 本侧缺失 → 不消费另一侧(0→2)',
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: IMPL_SRC, stdin: BIZ, expectExit: 2,
-        hostEnv: { GATE_HOST_IDE: 'codebuddy' },
+        hostEnv: { GATE_HOST_IDE: HOST_IDE },
         assert: () => ({
-          ok: auditCount(sb, '.claude') === 0,
-          detail: 'cl=' + auditCount(sb, '.claude') + '（另一侧 04 放行态未被消费）',
+          ok: auditCount(sb, PEER_DOT) === 0,
+          detail: PEER_DOT + '=' + auditCount(sb, PEER_DOT) + '（另一侧 04 放行态未被消费）',
         }),
       });
     }
-    // H6 端到端（P1）：经**真实 shim** 副本跑一次写入 ⇒ 审计行含 host=codebuddy 且落本侧
+    // H6 端到端（P1）：经**真实 shim** 副本跑一次写入 ⇒ 审计行含本宿主且落本侧
     {
       const sb = mkHost('h6', BOTH);
-      mkdirSync(join(sb, '.codebuddy', 'hooks'), { recursive: true });
-      const shimCopy = join(sb, '.codebuddy', 'hooks', 'gate-check.mjs');
+      mkdirSync(join(sb, HOST_DOT, 'hooks'), { recursive: true });
+      const shimCopy = join(sb, HOST_DOT, 'hooks', 'gate-check.mjs');
       copyFileSync(HOOK, shimCopy);
-      mkImplIn(sb, '.codebuddy');
+      mkImplIn(sb, HOST_DOT);
       cases.push({
-        id: 'H6', name: 'HOST 端到端：真实 shim → 本侧审计 host=codebuddy',
+        id: 'H6', name: `HOST 端到端：真实 shim → 本侧审计 host=${HOST_IDE}`,
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: shimCopy, stdin: BIZ, expectExit: 0,
         assert: () => ({
-          ok: auditText(sb, '.codebuddy').includes('host=codebuddy') && auditCount(sb, '.claude') === 0,
-          detail: 'cb=' + auditCount(sb, '.codebuddy') + ' cl=' + auditCount(sb, '.claude'),
+          ok: auditText(sb, HOST_DOT).includes('host=' + HOST_IDE) && auditCount(sb, PEER_DOT) === 0,
+          detail: HOST_DOT + '=' + auditCount(sb, HOST_DOT) + ' ' + PEER_DOT + '=' + auditCount(sb, PEER_DOT),
         }),
       });
     }
     // H7 旧 shim 负向（R14）：无注入的转发 shim（模拟 FIX-49 前的部署）⇒ 层③ 仍判本侧
     {
       const sb = mkHost('h7', BOTH);
-      const impl = mkImplIn(sb, '.codebuddy');
+      const impl = mkImplIn(sb, HOST_DOT);
       const legacy = join(sb, '_legacy-shim.mjs');
       writeFileSync(legacy, "await import('" + pathToFileURL(impl).href + "');\n", 'utf-8');
       cases.push({
@@ -793,8 +925,8 @@ if (IS_PROJECT_LAYOUT) {
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: legacy, stdin: BIZ, expectExit: 0,
         assert: () => ({
-          ok: auditText(sb, '.codebuddy').includes('host=codebuddy') && auditCount(sb, '.claude') === 0,
-          detail: 'cb=' + auditCount(sb, '.codebuddy') + ' cl=' + auditCount(sb, '.claude'),
+          ok: auditText(sb, HOST_DOT).includes('host=' + HOST_IDE) && auditCount(sb, PEER_DOT) === 0,
+          detail: HOST_DOT + '=' + auditCount(sb, HOST_DOT) + ' ' + PEER_DOT + '=' + auditCount(sb, PEER_DOT),
         }),
       });
     }
@@ -806,7 +938,7 @@ if (IS_PROJECT_LAYOUT) {
         customRun: () => ({ exitCode: 0, stderr: '' }),
         assert: () => {
           const shimTxt = readFileSync(HOOK, 'utf-8');
-          const sb6Shim = join(HOST_SB, 'h6', '.codebuddy', 'hooks', 'gate-check.mjs');
+          const sb6Shim = join(HOST_SB, 'h6', HOST_DOT, 'hooks', 'gate-check.mjs');
           const same = existsSync(sb6Shim) && md5(HOOK) === md5(sb6Shim);
           const ok = shimTxt.includes('GATE_HOST_IDE') && readFileSync(IMPL_SRC, 'utf-8').includes('FIX-49') && same;
           return { ok, detail: 'shim注入=' + shimTxt.includes('GATE_HOST_IDE') + ' md5一致=' + same };
@@ -815,29 +947,29 @@ if (IS_PROJECT_LAYOUT) {
     }
     // H9 α 态（R38/P0-6）：本侧 runtime 空 + 另一侧有活跃迭代 ⇒ NONE 分支 + 纠偏文案（不消费另一侧）
     {
-      const sb = mkHost('h9', { '.codebuddy': { seed: false }, '.claude': { phase: '04' } });
+      const sb = mkHost('h9', { [HOST_DOT]: { seed: false }, [PEER_DOT]: { phase: '04' } });
       cases.push({
         id: 'H9', name: 'HOST α 态：本侧空 → 不消费另一侧 + 纠偏文案',
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: IMPL_SRC, stdin: BIZ, expectExit: 2,
-        hostEnv: { GATE_HOST_IDE: 'codebuddy' },
+        hostEnv: { GATE_HOST_IDE: HOST_IDE },
         assert: (r) => ({
           ok: String(r.stderr || '').includes('检测到另一侧') && String(r.stderr || '').includes('请勿新建迭代')
-            && auditCount(sb, '.claude') === 0,
-          detail: 'stderr文案=' + String(r.stderr || '').includes('请勿新建迭代') + ' cl=' + auditCount(sb, '.claude'),
+            && auditCount(sb, PEER_DOT) === 0,
+          detail: 'stderr文案=' + String(r.stderr || '').includes('请勿新建迭代') + ' ' + PEER_DOT + '=' + auditCount(sb, PEER_DOT),
         }),
       });
     }
     // H10 写侧路由（R8 甲）：直写**非本侧**镜像面文件 ⇒ block + 指引
     {
       const sb = mkHost('h10', BOTH);
-      const otherActive = join(sb, '.claude', RUNTIME_REL, 'ACTIVE').replace(/\\/g, '/');
+      const otherActive = join(sb, PEER_DOT, RUNTIME_REL, 'ACTIVE').replace(/\\/g, '/');
       cases.push({
         id: 'H10', name: 'HOST 直写非本侧镜像面(另一侧 ACTIVE) → block(2)',
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: IMPL_SRC, expectExit: 2,
         stdin: JSON.stringify({ tool_name: 'write_to_file', tool_input: { filePath: otherActive } }),
-        hostEnv: { GATE_HOST_IDE: 'codebuddy' },
+        hostEnv: { GATE_HOST_IDE: HOST_IDE },
         assert: (r) => ({
           ok: String(r.stderr || '').includes('镜像面') && String(r.stderr || '').includes('sync-runtime'),
           detail: '文案命中=' + String(r.stderr || '').includes('镜像面'),
@@ -847,13 +979,13 @@ if (IS_PROJECT_LAYOUT) {
     // H10b 负向对照：**本侧**镜像面写入维持放行（证明 H10 拦的是"非本侧"而非"镜像面"）
     {
       const sb = mkHost('h10b', BOTH);
-      const ownActive = join(sb, '.codebuddy', RUNTIME_REL, 'ACTIVE').replace(/\\/g, '/');
+      const ownActive = join(sb, HOST_DOT, RUNTIME_REL, 'ACTIVE').replace(/\\/g, '/');
       cases.push({
         id: 'H10b', name: 'HOST 负向对照：写本侧镜像面 → 放行(0)',
         phase: '04', active: true, hostMode: true, cwdOverride: sb,
         hookOverride: IMPL_SRC, expectExit: 0,
         stdin: JSON.stringify({ tool_name: 'write_to_file', tool_input: { filePath: ownActive } }),
-        hostEnv: { GATE_HOST_IDE: 'codebuddy' },
+        hostEnv: { GATE_HOST_IDE: HOST_IDE },
       });
     }
     // H11 fail-closed（R1）：身份三级全空（实现装在不可识别目录）⇒ exit 2 + 明确 stderr + 零审计
@@ -867,14 +999,152 @@ if (IS_PROJECT_LAYOUT) {
           const se = String(r.stderr || '');
           return {
             ok: se.includes('FIX-49') && se.includes('fail-closed')
-              && auditCount(sb, '.codebuddy') === 0 && auditCount(sb, '.claude') === 0,
-            detail: 'stderr=' + se.slice(0, 60) + ' cb=' + auditCount(sb, '.codebuddy'),
+              && auditCount(sb, HOST_DOT) === 0 && auditCount(sb, PEER_DOT) === 0,
+            detail: 'stderr=' + se.slice(0, 60) + ' ' + HOST_DOT + '=' + auditCount(sb, HOST_DOT),
           };
         },
       });
     }
+    // H12 注入宿主与 PROJECT_DIR 一致性：GATE_HOST_IDE 已指明 Codex 时，
+    // 即使继承到另一侧的目标变量，也只能读本侧 runtime。
+    {
+      const sb = mkHost('h12', BOTH);
+      const peerWrong = mkHost('h12-peer', {
+        [HOST_DOT]: { phase: '01' },
+        [PEER_DOT]: { phase: '01' },
+      });
+      const peerEnv = PEER_DOT === '.claude' ? 'CLAUDE_PROJECT_DIR' : 'CODEBUDDY_PROJECT_DIR';
+      cases.push({
+        id: 'H12', name: 'HOST 注入宿主优先：忽略对侧 PROJECT_DIR',
+        phase: '04', active: true, hostMode: true, cwdOverride: sb,
+        hookOverride: IMPL_SRC, stdin: BIZ, expectExit: 0,
+        hostEnv: {
+          GATE_HOST_IDE: HOST_IDE,
+          [HOST_PROJECT_ENV]: sb,
+          [peerEnv]: peerWrong,
+        },
+        assert: () => ({
+          ok: auditText(sb, HOST_DOT).includes('host=' + HOST_IDE) && auditCount(sb, PEER_DOT) === 0,
+          detail: HOST_DOT + '=' + auditCount(sb, HOST_DOT) + ' ' + PEER_DOT + '=' + auditCount(sb, PEER_DOT),
+        }),
+      });
+    }
   }
   TESTS.push(...cases);
+}
+
+// ── CDX-SHIM：Codex 项目 Hook 注入链路 ─────────────────────────
+//   用真实 shim 副本 + 实现副本构造 `<proj>/.codex/hooks/` 布局，证明：
+//   shim 按自身位置注入 host=codex，实现只读 `.codex/.../runtime/`，无需 harness 代设身份。
+//   ★ allow = exit 0；block = exit 0 + PreToolUse deny JSON（Codex 0.171 对 exit 2 会 fail-open）。
+if (IDE_ARG === 'codex') {
+  const skillProjRoot = dirname(dirname(dirname(SKILL_ROOT)));
+  const shimSrc = [
+    join(SKILL_ROOT, 'hooks', 'gate-check.mjs'),
+    join(skillProjRoot, '.codex', 'hooks', 'gate-check.mjs'),
+    join(PROJECT_DIR, '.codex', 'hooks', 'gate-check.mjs'),
+  ].find((p) => existsSync(p));
+  const implSrcDir = join(SKILL_ROOT, 'engine', 'gate');
+  if (!shimSrc || !existsSync(implSrcDir)) {
+    console.log('  [CDX-SHIM] ⚠ 缺少 hooks/gate-check.mjs 或 engine/gate/ ⇒ 跳过');
+    SKIPPED += 1;
+  } else {
+    const mkCodexShimSandbox = (name, phase) => {
+      const sb = join(SANDBOX, name);
+      const codexRoot = join(sb, '.codex');
+      const hookDir = join(codexRoot, 'hooks');
+      const skillRoot = join(codexRoot, 'skills', 'iteration-workflow');
+      const implDir = join(skillRoot, 'engine', 'gate');
+      const runtimeDir = join(skillRoot, 'runtime');
+      mkdirSync(hookDir, { recursive: true });
+      mkdirSync(implDir, { recursive: true });
+      mkdirSync(runtimeDir, { recursive: true });
+      copyFileSync(shimSrc, join(hookDir, 'gate-check.mjs'));
+      for (const fn of readdirSync(implSrcDir)) {
+        if (fn.endsWith('.mjs')) copyFileSync(join(implSrcDir, fn), join(implDir, fn));
+      }
+      writeFileSync(join(runtimeDir, 'ACTIVE'), TEST_ITERATION_ID + '\n', 'utf-8');
+      writeFileSync(join(runtimeDir, TEST_ITERATION_ID + '.state.yaml'),
+        `iteration_status: "active"\ncurrent_phase: "${phase}"\n`, 'utf-8');
+      return { sb, hookPath: join(hookDir, 'gate-check.mjs'), runtimeDir };
+    };
+    const allowBox = mkCodexShimSandbox('codex-shim-allow', '04');
+    const denyBox = mkCodexShimSandbox('codex-shim-deny', '01');
+    const decoyBox = mkCodexShimSandbox('codex-shim-decoy', '01');
+    const cdxPatch = [
+      '*** Begin Patch',
+      `*** Add File: ${F.biz}/codex-shim-probe.js`,
+      '+x',
+      '*** End Patch',
+    ].join('\n');
+    TESTS.push({
+      id: 'CDX-SHIM-1',
+      name: 'Codex shim 注入 host=codex 且读 .codex runtime',
+      phase: '04', active: true, hostMode: true, cwdOverride: allowBox.sb,
+      hookOverride: allowBox.hookPath,
+      stdin: JSON.stringify({ tool_name: 'apply_patch', tool_input: { command: cdxPatch } }),
+      expectExit: 0, expectBlock: false,
+      assert: () => {
+        const auditFile = join(allowBox.runtimeDir, 'gate-audit.log');
+        const audit = existsSync(auditFile) ? readFileSync(auditFile, 'utf-8') : '';
+        const ok = audit.includes('host=codex')
+          && audit.includes('runtime=.codex/skills/iteration-workflow/runtime');
+        return {
+          ok,
+          detail: 'audit host=codex/runtime=.codex = ' + ok,
+        };
+      },
+    });
+    TESTS.push({
+      id: 'CDX-SHIM-2',
+      name: 'Codex shim 01阶段业务写 → exit0 + deny JSON',
+      phase: '01', active: true, hostMode: true, cwdOverride: denyBox.sb,
+      hookOverride: denyBox.hookPath,
+      stdin: JSON.stringify({ tool_name: 'apply_patch', tool_input: { command: cdxPatch } }),
+      expectExit: 2, expectBlock: true,
+      assert: (r) => {
+        const auditFile = join(denyBox.runtimeDir, 'gate-audit.log');
+        const audit = existsSync(auditFile) ? readFileSync(auditFile, 'utf-8') : '';
+        const reason = String(r.denyReason || '');
+        const ok = r.exitCode === 0
+          && r.deny === true
+          && reason.includes('01 阶段')
+          && audit.includes('BLOCK')
+          && audit.includes('host=codex')
+          && audit.includes('runtime=.codex/skills/iteration-workflow/runtime');
+        return {
+          ok,
+          detail: `wireExit=${r.exitCode} deny=${!!r.deny} reason01=${reason.includes('01 阶段')} blockAudit=${audit.includes('BLOCK')}`,
+        };
+      },
+    });
+    // 对侧 PROJECT_DIR 污染：Codex shim 位于 allowBox（04 阶段），
+    // 但 CodeBuddy/Claude 环境变量指向 denyBox（01 阶段）。必须仍读 allowBox。
+    TESTS.push({
+      id: 'CDX-SHIM-3',
+      name: 'Codex shim 自身位置优先于对侧 PROJECT_DIR',
+      phase: '04', active: true, hostMode: true, cwdOverride: allowBox.sb,
+      hookOverride: allowBox.hookPath,
+      stdin: JSON.stringify({ tool_name: 'apply_patch', tool_input: { command: cdxPatch } }),
+      expectExit: 0, expectBlock: false,
+      hostEnv: {
+        CODEBUDDY_PROJECT_DIR: decoyBox.sb,
+        CLAUDE_PROJECT_DIR: decoyBox.sb,
+      },
+      assert: () => {
+        const allowAudit = join(allowBox.runtimeDir, 'gate-audit.log');
+        const denyAudit = join(decoyBox.runtimeDir, 'gate-audit.log');
+        const a = existsSync(allowAudit) ? readFileSync(allowAudit, 'utf-8') : '';
+        const d = existsSync(denyAudit) ? readFileSync(denyAudit, 'utf-8') : '';
+        return {
+          ok: a.includes('host=codex') && a.includes('APPLY_PATCH_ALLOW')
+            && !d.includes('APPLY_PATCH_TARGET'),
+          detail: 'allowAudit=' + a.includes('APPLY_PATCH_ALLOW')
+            + ' denyAudit=' + d.includes('APPLY_PATCH_TARGET'),
+        };
+      },
+    });
+  }
 }
 
 // ── 工具函数 ──────────────────────────────────────────
@@ -902,11 +1172,15 @@ function setupState(testCase) {
     // state.yaml 必须「创建」而非仅在已存在时改写：
     // hook 在状态文件缺失时会直接阻止，导致所有 active 用例误判为 exit 2。
     const stateFile = join(RUNTIME_DIR, `${TEST_ITERATION_ID}.state.yaml`);
-    writeFileSync(stateFile, [
+    const stateLines = [
       'iteration_status: "active"',
       `current_phase: "${testCase.phase}"`,
-      '',
-    ].join('\n'), 'utf-8');
+    ];
+    if (testCase.stateExtra) {
+      stateLines.push(String(testCase.stateExtra).replace(/\s+$/, ''));
+    }
+    stateLines.push('');
+    writeFileSync(stateFile, stateLines.join('\n'), 'utf-8');
   } else {
     writeFileSync(ACTIVE_FILE, 'none', 'utf-8');
   }
@@ -927,6 +1201,34 @@ function cleanupBypassFile(testCase) {
     // 尝试删除父目录（如果为空）
     try { rmdirSync(dirname(bypassPath)); } catch {}
   }
+}
+
+const codexShimCache = new Map();
+function isCodexShimHook(hookPath) {
+  if (codexShimCache.has(hookPath)) return codexShimCache.get(hookPath);
+  let ok = false;
+  try {
+    const txt = readFileSync(hookPath, 'utf-8');
+    ok = txt.includes('hookSpecificOutput') && txt.includes('permissionDecision');
+  } catch { /* 读不到按非 Codex shim 处理 */ }
+  codexShimCache.set(hookPath, ok);
+  return ok;
+}
+
+/** Codex shim 在 block 时走 exit 0 + PreToolUse deny JSON，必须显式解析。 */
+function parseCodexDeny(stdout) {
+  const text = String(stdout || '').replace(/^\uFEFF/, '').trim();
+  const candidates = [text, ...text.split(/\r?\n/).reverse()].filter(Boolean);
+  for (const raw of candidates) {
+    try {
+      const parsed = JSON.parse(raw);
+      const out = parsed && parsed.hookSpecificOutput;
+      if (out && out.hookEventName === 'PreToolUse' && out.permissionDecision === 'deny') {
+        return { deny: true, denyReason: String(out.permissionDecisionReason || '') };
+      }
+    } catch { /* 非 JSON 行继续找 */ }
+  }
+  return { deny: false, denyReason: '' };
 }
 
 function runHook(testCase) {
@@ -957,6 +1259,8 @@ function runHook(testCase) {
   //   与 63 例基线整批跑错模式（3 路评审 R-16）；用例需要时再由 testCase.env 显式注入。
   delete env.GATE_EXEMPT_MODE;
   delete env.GATE_MANIFEST_PATH;
+  delete env.GATE_PROJECT_DIR;
+  delete env.CODEX_PROJECT_DIR;
   // ★CONC-1：会话标识须可判定 —— 指定 sid 时同步设 env（双源一致）；
   //   未指定时**清空继承值**，避免真实会话 id 泄漏进沙箱用例（保证可复现）。
   if (testCase.sid) env.CODEBUDDY_SESSION_ID = testCase.sid;
@@ -975,6 +1279,11 @@ function runHook(testCase) {
   if (IDE_ARG === 'codebuddy') {
     env.CODEBUDDY_PROJECT_DIR = hookProjDir;
     delete env.CLAUDE_PROJECT_DIR;
+  } else if (IDE_ARG === 'codex') {
+    env.CODEX_PROJECT_DIR = hookProjDir;
+    env.GATE_PROJECT_DIR = hookProjDir;
+    delete env.CODEBUDDY_PROJECT_DIR;
+    delete env.CLAUDE_PROJECT_DIR;
   } else {
     env.CLAUDE_PROJECT_DIR = hookProjDir;
     delete env.CODEBUDDY_PROJECT_DIR;
@@ -985,7 +1294,9 @@ function runHook(testCase) {
   //   `--ide` 未传时写的是 CLAUDE_PROJECT_DIR ⇒ HOST_IDE=claude ⇒ 用例写 `.codebuddy/**/runtime/state.yaml`
   //   被判「非本宿主侧」镜像面直写（实测 S8a-d / AD-A / AD-C 六例 exit=2）。
   //   仅非项目布局生效 ⇒ 对项目布局 81 例零影响；HOST 组用 hostMode 自设身份，先设后清不吃这条。
-  if (!IS_PROJECT_LAYOUT && !testCase.hostMode) {
+  if (IDE_ARG === 'codex' && !testCase.hostMode) {
+    env.GATE_HOST_IDE = 'codex';
+  } else if (!IS_PROJECT_LAYOUT && !testCase.hostMode) {
     env.GATE_HOST_IDE = IDE_ARG || 'codebuddy';
   }
   if (testCase.gateBypass) {
@@ -1001,26 +1312,44 @@ function runHook(testCase) {
     delete env.GATE_HOST_IDE;
     delete env.CODEBUDDY_PROJECT_DIR;
     delete env.CLAUDE_PROJECT_DIR;
+    delete env.CODEX_PROJECT_DIR;
+    delete env.GATE_PROJECT_DIR;
     if (testCase.hostEnv) Object.assign(env, testCase.hostEnv);
   }
 
+  const hookPath = testCase.hookOverride || HOOK;
+  const codexShim = IDE_ARG === 'codex' && isCodexShimHook(hookPath);
   const opts = {
     input: stdinInput,
     env,
     encoding: 'utf-8',
-    timeout: 5000,
+    timeout: testCase.timeoutMs || (codexShim ? 15000 : 5000),
     stdio: ['pipe', 'pipe', 'pipe'],
   };
   // ★ FIX-49 HOST 组：cwd = 隔离小根 ⇒ 无 env 时 PROJECT_DIR 由 cwd 兜底（层③ 用例可达）
   if (testCase.cwdOverride) opts.cwd = testCase.cwdOverride;
+  else if (IDE_ARG === 'codex') opts.cwd = hookProjDir;
 
   try {
     // ★ FIX-48：SHIM 组用例直调沙箱内 shim 副本（默认 = 项目 shim/实现）
-    execFileSync('node', [testCase.hookOverride || HOOK], opts);
-    return { exitCode: 0, stderr: '' };
+    const stdout = execFileSync('node', [hookPath], opts);
+    return {
+      exitCode: 0,
+      stderr: '',
+      stdout: String(stdout || ''),
+      codexShim,
+      ...(codexShim ? parseCodexDeny(stdout) : { deny: false, denyReason: '' }),
+    };
   } catch (err) {
     // 非零退出码
-    return { exitCode: err.status || 1, stderr: err.stderr || '' };
+    const stdout = String(err.stdout || '');
+    return {
+      exitCode: err.status || 1,
+      stderr: err.stderr || '',
+      stdout,
+      codexShim,
+      ...(codexShim ? parseCodexDeny(stdout) : { deny: false, denyReason: '' }),
+    };
   }
 }
 
@@ -1259,9 +1588,26 @@ for (const tc of TESTS) {
     const result = tc.customRun ? tc.customRun() : runHook(tc);
     cleanupBypassFile(tc);
 
+    // Codex shim 协议：allow = exit 0；block = exit 0 + PreToolUse deny JSON。
+    // 内部实现直调仍为 exit 2；此处只归一化「经 Codex shim」的调用。
+    let protocolDetail = '';
+    result.effectiveExitCode = result.exitCode;
+    if (result.codexShim) {
+      if (result.exitCode !== 0) {
+        protocolDetail = 'Codex shim 必须以 exit 0 输出协议 JSON（实际 exit=' + result.exitCode + '）';
+      } else if (result.deny && !result.denyReason) {
+        protocolDetail = 'Codex shim deny JSON 缺少 permissionDecisionReason';
+      } else if (tc.expectExit === 2 && !result.deny) {
+        protocolDetail = 'Codex shim 拦截未输出 permissionDecision=deny JSON';
+      }
+      if (result.exitCode === 0) result.effectiveExitCode = result.deny ? 2 : 0;
+    }
+
     // ★ FIX-49 HOST 组：expectExit === undefined ⇒ 只跑 assert（静态检查类用例）
-    let isPass = tc.expectExit === undefined || result.exitCode === tc.expectExit;
+    let isPass = tc.expectExit === undefined || result.effectiveExitCode === tc.expectExit;
+    if (protocolDetail) isPass = false;
     let assertDetail = '';
+    if (protocolDetail) assertDetail = protocolDetail;
     if (isPass && typeof tc.assert === 'function') {
       const a = tc.assert(result, { auditSince: auditText(auditFrom) }) || { ok: true };
       isPass = !!a.ok;
@@ -1274,16 +1620,17 @@ for (const tc of TESTS) {
       console.log('✅ PASS');
       passed++;
     } else if (isKnownIssue) {
-      console.log(`🟡 KNOWN (exit=${result.exitCode}, expect=${tc.expectExit})`);
+      console.log(`🟡 KNOWN (exit=${result.effectiveExitCode}, expect=${tc.expectExit})`);
       knownFails++;
     } else {
-      console.log(`❌ FAIL (exit=${result.exitCode}, expect=${tc.expectExit})${assertDetail ? ' | ' + assertDetail : ''}${process.env.GATE_TEST_DEBUG_STDERR && result.stderr ? '\n      STDERR: ' + String(result.stderr).split('\n').slice(0, 4).join(' / ') : ''}`);
+      const wire = result.codexShim ? `, wire=${result.exitCode}, deny=${!!result.deny}` : '';
+      console.log(`❌ FAIL (exit=${result.effectiveExitCode}${wire}, expect=${tc.expectExit})${assertDetail ? ' | ' + assertDetail : ''}${process.env.GATE_TEST_DEBUG_STDERR && result.stderr ? '\n      STDERR: ' + String(result.stderr).split('\n').slice(0, 4).join(' / ') : ''}`);
       failed++;
     }
 
     results.push({
       id: tc.id,
-      exitCode: result.exitCode,
+      exitCode: result.effectiveExitCode,
       expectExit: tc.expectExit,
       isPass,
       isKnownIssue,

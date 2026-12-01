@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""state-apply 回归测试（PERF-1 · T1~T15 · ★ FIX-49 v2.4 更新）
+"""state-apply 回归测试（PERF-1 · T1~T29 · ★ FIX-49 v2.4 更新）
 
 用法（从项目根执行）:
   python {IDE}/skills/iteration-workflow/scripts/run-state-tests.py
@@ -43,6 +43,9 @@
   T24 REQ-008 phase-finish：仅 07 可执行；写 07 completed + phase_status/iteration_status=completed，幂等
   T25 REQ-008 patch --allow-new：白名单 7 键可新建（紧随 last_updated）；块/数组键与锚缺失一律拒
   T26 REQ-008 事件契约：step_reset / phase_finished / self_heal 三条 detail 形态
+  T27 set-block 块键整块写入（幂等 / 标量、嵌套对象、黑名单拒绝）
+  T28 缺块自愈 + defect-add --status 白名单（2026-11-24）
+  T29 Codex 宿主：GATE_HOST_IDE / 别名 / .codex 自身位置 / sync 自动发现
 
 退出码: 0 = 全部通过；1 = 存在失败。
 """
@@ -79,6 +82,7 @@ REL = pathlib.Path('skills') / 'iteration-workflow' / 'runtime'
 #   夹具与应用**同侧**，否则 T1~T22 整组红）；另一侧 = `.claude`（仅作"零触碰"对照物）。
 CANON_IDE = 'codebuddy'
 OTHER_IDE = 'claude'
+CODEX_IDE = 'codex'
 
 SEED = '''# 迭代状态文件 — 由 Agent 自动维护，勿手动修改关键字段
 version: 1
@@ -177,6 +181,16 @@ def setup(state=None):
                                   encoding='utf-8', newline='')
 
 
+def ensure_side(ide, body=None):
+    """按需增加宿主侧夹具（不改 setup 默认双面布局，避免影响 sync 用例）。"""
+    d = TESTROOT / ('.' + ide) / REL
+    d.mkdir(parents=True, exist_ok=True)
+    state = body if body is not None else SEED.format(iid=IID)
+    (d / (IID + '.state.yaml')).write_text(state, encoding='utf-8', newline='')
+    (d / 'ACTIVE').write_text(IID + '\nSTATUS=in_progress PHASE=04 TASKS=0/2 BLOCKERS=0\n',
+                              encoding='utf-8', newline='')
+
+
 def seed_state(extra='', **kw):
     """在 SEED 上覆写顶层标量 / `phase_steps` 全量替换 / 末尾追加块（T23~T26 夹具构造器）。
 
@@ -254,15 +268,23 @@ def run(cmd, extra_env=None):
     env['STATE_APPLY_ROOT'] = str(TESTROOT)
     # ★ FIX-49：清继承的宿主身份源 —— 否则父进程环境（IDE 会话）会改写 SIDE 解析，
     #   用例不可复现。纯靠脚本自身位置层解析（= CANON_IDE）或用例显式注入。
-    for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'STATE_APPLY_SIDE',
+    for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR',
+              'STATE_APPLY_SIDE',
               # ★ 2026-11-20 F1：真机若设了 IWF_ENGINE_SRC，freeze-set 会把它当引擎源解析 ⇒
               #   commit 随机器而变、anchored 恒 true ⇒ T18/T20 的 anchored:false 分支永远测不到。
               'IWF_ENGINE_SRC'):
         env.pop(k, None)
     # ★ 2026-11-19：引擎**源仓库**里 `state-apply.py` 的位置不含 `.codebuddy`/`.claude` 层
-    #   ⇒ 四级解析必失败（fail-closed rc=2），整套用例在仓库内跑不起来。此处仅在"自身位置层
-    #   不可用"时显式注入本侧；T12b 的 fail-closed 用例用独立 subprocess（不走本函数），不受影响。
-    if not ({'.codebuddy', '.claude'} & {p.name for p in APPLY.parents}):
+    #   ⇒ 四级解析必失败（fail-closed rc=2），整套用例在仓库内跑不起来。
+    # ★ 2026-11-30 CODEX-ADAPTER：从 `.codex` / `.claude` 安装副本运行时，自身位置层会解析到
+    #   非夹具 canonical 侧，导致同一套双栏夹具全部误红。此处只在安装侧并非夹具 canonical 时
+    #   显式钉住本侧；T29 仍用独立 GATE_HOST_IDE/自位置用例覆盖 Codex 宿主。T12b 走独立
+    #   subprocess（不经本函数），不受影响。
+    host_override = any((extra_env or {}).get(k) for k in
+                        ('GATE_HOST_IDE', 'STATE_APPLY_SIDE', 'CODEX_PROJECT_DIR'))
+    installed_ide = next((p.name.lstrip('.') for p in APPLY.parents
+                          if p.name in ('.codebuddy', '.claude', '.codex')), '')
+    if not host_override and installed_ide != CANON_IDE:
         env['STATE_APPLY_SIDE'] = CANON_IDE
     env.update(extra_env or {})
     p = subprocess.run([sys.executable, str(APPLY)] + cmd, capture_output=True, cwd=str(PROJECT), env=env)
@@ -274,7 +296,8 @@ def run_sync(extra_args=None, extra_env=None):
     """★ FIX-49 ③-3b：调 sync-runtime.py（隔离根 = TESTROOT）"""
     env = dict(os.environ)
     env['STATE_APPLY_ROOT'] = str(TESTROOT)
-    for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'STATE_APPLY_SIDE'):
+    for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR',
+              'STATE_APPLY_SIDE'):
         env.pop(k, None)
     env.update(extra_env or {})
     p = subprocess.run([sys.executable, str(SYNC)] + list(extra_args or []),
@@ -311,7 +334,7 @@ def version_of(p):
 
 
 def main():
-    say('=== state-apply 回归测试（T1~T26 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
+    say('=== state-apply 回归测试（T1~T29 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
     if not APPLY.exists():
         say('找不到 state-apply.py')
         return 1
@@ -464,7 +487,8 @@ def main():
     shutil.copyfile(str(APPLY), str(probe))
     env = dict(os.environ)
     env['STATE_APPLY_ROOT'] = str(TESTROOT)
-    for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'STATE_APPLY_SIDE'):
+    for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR',
+              'STATE_APPLY_SIDE'):
         env.pop(k, None)
     p = subprocess.run([sys.executable, str(probe), 'summary', '--text', 'T12b'],
                        capture_output=True, cwd=str(PROJECT), env=env)
@@ -906,6 +930,68 @@ def main():
     ok = (rc6 == 0 and _t6.count('defects:') == 1
           and re.search(r'- id: "D-9".*?status: "fixed".*?fixed_at:', _t6, re.S) is not None)
     check('T28g 自建块内 defect-close 生效且块头不重复', ok, 'rc={}'.format(rc6))
+
+    # ── T29（Codex 宿主 · 2026-11-30）：宿主注入 / 别名 / 自身位置 / sync 发现 ──
+    setup()
+    ensure_side(CODEX_IDE)
+    cx = side_state(CODEX_IDE)
+    rc, out = run(['summary', '--text', 'T29 codex 侧'], {'GATE_HOST_IDE': CODEX_IDE})
+    ok = (rc == 0 and version_of(cx) == 2 and 'T29 codex 侧' in read(cx)
+          and md5(canon_state()) == seed_md5() and md5(other_state()) == seed_md5())
+    check('T29a GATE_HOST_IDE=codex → 写 .codex，其他侧零触碰', ok,
+          'rc={} v={}'.format(rc, version_of(cx)))
+
+    setup()
+    ensure_side(CODEX_IDE)
+    rc, out = run(['summary', '--text', 'T29 alias'], {'GATE_HOST_IDE': 'codex-cli'})
+    ok = rc == 0 and version_of(side_state(CODEX_IDE)) == 2
+    check('T29b GATE_HOST_IDE=codex-cli 别名归一', ok,
+          'rc={} v={}'.format(rc, version_of(side_state(CODEX_IDE))))
+
+    setup()
+    ensure_side(CODEX_IDE)
+    codex_scripts = TESTROOT / ('.' + CODEX_IDE) / REL.parent / 'scripts'
+    codex_scripts.mkdir(parents=True, exist_ok=True)
+    for name in ('state-apply.py', 'validate-state.py'):
+        shutil.copyfile(str(SCRIPTS / name), str(codex_scripts / name))
+    env = dict(os.environ)
+    env['STATE_APPLY_ROOT'] = str(TESTROOT)
+    for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR',
+              'CODEX_PROJECT_DIR', 'STATE_APPLY_SIDE'):
+        env.pop(k, None)
+    p = subprocess.run([sys.executable, str(codex_scripts / 'state-apply.py'),
+                        'summary', '--text', 'T29 self-location'],
+                       capture_output=True, cwd=str(PROJECT), env=env)
+    out = ((p.stdout or b'') + (p.stderr or b'')).decode('utf-8', 'replace')
+    ok = (p.returncode == 0 and version_of(cx) == 2 and 'T29 self-location' in read(cx)
+          and md5(canon_state()) == seed_md5() and md5(other_state()) == seed_md5())
+    check('T29c .codex 脚本自身位置 → Codex 宿主解析', ok,
+          'rc={} msg={}'.format(p.returncode, out.strip().splitlines()[-1][:80] if out.strip() else ''))
+
+    rc, out = run_sync(['--dry-run', '--text', 'T29 sync discover'])
+    ok = rc == 0 and '.codex' in out
+    check('T29d sync-runtime 自动发现 .codex 侧', ok, 'rc={}'.format(rc))
+
+    setup()
+    ensure_side(CODEX_IDE)
+    rc, out = run(['summary', '--text', 'T29 env'], {'CODEX_PROJECT_DIR': str(TESTROOT)})
+    ok = rc == 0 and version_of(side_state(CODEX_IDE)) == 2
+    check('T29e CODEX_PROJECT_DIR 环境源识别', ok,
+          'rc={} v={}'.format(rc, version_of(side_state(CODEX_IDE))))
+
+    setup()
+    ensure_side(CODEX_IDE)
+    decoy = TESTROOT / 'decoy-other-host'
+    rc, out = run(['summary', '--text', 'T29 dual env'], {
+        'GATE_HOST_IDE': CODEX_IDE,
+        'CODEBUDDY_PROJECT_DIR': str(decoy),
+        'CLAUDE_PROJECT_DIR': str(decoy),
+        'CODEX_PROJECT_DIR': str(TESTROOT),
+    })
+    ok = (rc == 0 and version_of(side_state(CODEX_IDE)) == 2
+          and md5(canon_state()) == seed_md5() and md5(other_state()) == seed_md5())
+    check('T29f Codex 注入宿主优先于对侧 PROJECT_DIR', ok,
+          'rc={} v={}'.format(rc, version_of(side_state(CODEX_IDE))))
 
     fails = [r for r in RESULTS if not r[1]]
     say('')

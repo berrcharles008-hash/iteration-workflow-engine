@@ -49,6 +49,11 @@
 #            %LOCALAPPDATA%\codebuddy-hub（共享型，第二份代码会与运行实例抢 18766 端口）。
 #          · 同时补 `-ComponentsOnly` 的四态探针（未分发 / 本项目未登记 / 已启用 / 已登记但
 #            探活失败），对齐 README「两个组件一起报」的承诺。
+# v2.10.0 — ★ CODEX-ADAPTER（2026-11-30）：补齐 Codex 项目级 Hook 注册
+#          · 原安装只复制 .codex/hooks/gate-check.mjs，却没有写 .codex/hooks.json ⇒ Hook 静默失效；
+#          · 新增 Codex Step 4b：幂等合并 hooks.PreToolUse，命令使用项目绝对路径并修正旧相对路径；
+#          · Step 8 对 .codex/hooks.json 做结构化精确校验，并以 --ide codex 跑门禁自检；
+#          · 暂不注册 team-wait-guard：Codex 子 Agent 工具语义尚未适配。
 # ============================================================
 
 param(
@@ -399,6 +404,9 @@ if ($DryRun) {
         if ($DetectedIde -eq "codebuddy") {
             Write-Host "    * .codebuddy\settings.json 注册 PreToolUse（幂等；缺注册 = Hook 静默失效）"
         }
+        if ($DetectedIde -eq "codex") {
+            Write-Host "    * .codex\hooks.json 注册 PreToolUse（项目绝对路径，幂等；缺注册 = Hook 静默失效）"
+        }
     } else {
         Write-Host "    （generic 模式仅 prompt 层门禁，无 Hook）"
     }
@@ -422,7 +430,11 @@ if ($DryRun) {
         Write-Host ""
     }
     Write-Host "  Step 8 (门禁自检):"
-    Write-Host "    > node scripts\run-gate-tests.mjs   # 已装副本；分母应为 87（--quick 只精简明细，勿用于验收）"
+    if ($DetectedIde -eq "codex") {
+        Write-Host "    > node scripts\run-gate-tests.mjs --ide codex   # 已装副本；必须全 PASS（--quick 只精简明细，勿用于验收）"
+    } else {
+        Write-Host "    > node scripts\run-gate-tests.mjs   # 已装副本；分母以输出 TOTAL 为准，必须全 PASS"
+    }
     Write-Host ""
     Write-Host "╔══════════════════════════════════════════════════╗"
     Write-Host "║  DRY RUN 完成。使用无 -DryRun 参数执行实际安装。    ║"
@@ -711,9 +723,57 @@ function Test-HookCommand {
     return $false
 }
 
-# ── Step 4b: Hook 注册（CodeBuddy settings.json，幂等）────
-# 门禁 Hook 仅"文件存在"不会被 IDE 触发：CodeBuddy 还须在 .codebuddy/settings.json 的
-# hooks.PreToolUse 中注册命令。缺此注册 = Hook 静默失效（GAP-4 诊断三）。
+function Get-HookCommands {
+    param([string]$SettingsPath, [string]$HookName)
+    $commands = @()
+    if (-not (Test-Path -LiteralPath $SettingsPath)) { return $commands }
+    try {
+        $j = Get-Content -LiteralPath $SettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $j -or $null -eq $j.hooks) { return $commands }
+        foreach ($entry in @($j.hooks.$HookName)) {
+            if ($null -eq $entry) { continue }
+            foreach ($h in @($entry.hooks)) {
+                if ($null -ne $h -and -not [string]::IsNullOrWhiteSpace([string]$h.command)) {
+                    $commands += [string]$h.command
+                }
+            }
+        }
+    } catch {
+        return @()
+    }
+    return $commands
+}
+
+# Codex 自检必须确认命令指向**本次安装的绝对路径**，不能只看是否出现过 gate-check.mjs。
+# 归一化正/反斜杠与大小写，避免 Windows 路径写法差异造成假红。
+function Test-CodexGateRegistration {
+    param([string]$SettingsPath, [string]$ExpectedHookPath)
+    if (-not (Test-Path -LiteralPath $SettingsPath)) { return $false }
+    $expected = [IO.Path]::GetFullPath($ExpectedHookPath).Replace('\', '/')
+    try {
+        $json = Get-Content -LiteralPath $SettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($entry in @($json.hooks.PreToolUse)) {
+            if ($null -eq $entry) { continue }
+            if ([string]$entry.matcher -ne '.*') { continue }
+            foreach ($h in @($entry.hooks)) {
+                if ($null -eq $h) { continue }
+                $command = [string]$h.command
+                if ($command -notmatch 'gate-check\.mjs') { continue }
+                $actual = $command.Replace('\', '/')
+                if ($actual.IndexOf($expected, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    return $true
+                }
+            }
+        }
+    } catch {
+        return $false
+    }
+    return $false
+}
+
+# ── Step 4b: Hook 注册（CodeBuddy settings.json / Codex hooks.json，幂等）────
+# 门禁 Hook 仅"文件存在"不会被宿主触发：CodeBuddy 还须在 .codebuddy/settings.json、
+# Codex 还须在 .codex/hooks.json 的 hooks.PreToolUse 中注册命令。缺此注册 = Hook 静默失效。
 # 策略：已注册 → 跳过；文件不存在 → 创建；存在其他配置 → 先备份再保守合并（失败则提示手工）。
 if ($DetectedIde -eq "codebuddy" -and $HookTarget) {
     $settingsPath = ".codebuddy\settings.json"
@@ -776,6 +836,117 @@ if ($DetectedIde -eq "codebuddy" -and $HookTarget) {
 '@
         [IO.File]::WriteAllText([IO.Path]::GetFullPath((Join-Path $PWD.ProviderPath $settingsPath)), $template, (New-Object System.Text.UTF8Encoding($false)))
         Write-Host "  ✅ settings.json created with gate hook registration"
+    }
+} elseif ($DetectedIde -eq "codex" -and $HookTarget) {
+    # Codex 项目级 Hook 注册位置 = <project>/.codex/hooks.json。
+    # ★ 必须是项目绝对路径：Codex 可从项目子目录启动，相对路径会让 hook 找不到脚本。
+    # 策略：已有 gate-check 条目则原地修正命令/type/timeout，不重复追加；无则补一条；
+    #       其他 hooks 条目原样保留。JSON 非法时先备份再硬失败，绝不静默重建用户配置。
+    $settingsPath = ".codex\hooks.json"
+    $hookAbs = [IO.Path]::GetFullPath((Join-Path $PWD.ProviderPath (Join-Path $HookTarget 'gate-check.mjs')))
+    $hookCmd = 'node "' + $hookAbs + '"'
+
+    if (Test-Path -LiteralPath $settingsPath) {
+        $backup = "$settingsPath.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        try {
+            $json = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -eq $json -or $json -is [System.Array] -or $json -is [string] -or $json -is [ValueType]) {
+                throw "hooks.json 根节点必须是 JSON object"
+            }
+            if ($null -eq $json.hooks) {
+                $json | Add-Member -NotePropertyName hooks -NotePropertyValue ([PSCustomObject]@{}) -Force
+            } elseif ($json.hooks -is [System.Array] -or $json.hooks -is [string] -or $json.hooks -is [ValueType]) {
+                throw "hooks 必须是 JSON object"
+            }
+            if ($null -eq $json.hooks.PreToolUse) {
+                $json.hooks | Add-Member -NotePropertyName PreToolUse -NotePropertyValue @() -Force
+            } else {
+                $json.hooks.PreToolUse = @($json.hooks.PreToolUse)
+            }
+
+            $found = $false
+            $changed = $false
+            foreach ($entry in @($json.hooks.PreToolUse)) {
+                if ($null -eq $entry) { continue }
+                if ($entry -is [System.Array] -or $entry -is [string] -or $entry -is [ValueType]) {
+                    throw "hooks.PreToolUse[] 必须是 JSON object"
+                }
+                if ($null -eq $entry.hooks) { continue }
+                $entry.hooks = @($entry.hooks)
+                $entryHasGate = $false
+                foreach ($h in @($entry.hooks)) {
+                    if ($null -eq $h) { continue }
+                    if ($h -is [System.Array] -or $h -is [string] -or $h -is [ValueType]) {
+                        throw "hooks.PreToolUse[].hooks[] 必须是 JSON object"
+                    }
+                    if ([string]$h.command -notmatch 'gate-check\.mjs') { continue }
+                    $entryHasGate = $true
+                    $found = $true
+                    if ([string]$h.command -ne $hookCmd) {
+                        $h.command = $hookCmd
+                        $changed = $true
+                    }
+                    if ([string]$h.type -ne 'command') {
+                        $h | Add-Member -NotePropertyName type -NotePropertyValue 'command' -Force
+                        $changed = $true
+                    }
+                    if ($null -eq $h.timeout) {
+                        $h | Add-Member -NotePropertyName timeout -NotePropertyValue 15 -Force
+                        $changed = $true
+                    }
+                }
+                if ($entryHasGate -and [string]$entry.matcher -ne '.*') {
+                    $entry | Add-Member -NotePropertyName matcher -NotePropertyValue '.*' -Force
+                    $changed = $true
+                }
+            }
+
+            if (-not $found) {
+                $entry = [PSCustomObject]@{
+                    matcher = ".*"
+                    hooks   = @([PSCustomObject]@{ type = "command"; command = $hookCmd; timeout = 15 })
+                }
+                $json.hooks.PreToolUse = @($json.hooks.PreToolUse) + $entry
+                $changed = $true
+            }
+
+            if ($changed) {
+                Copy-Item -LiteralPath $settingsPath -Destination $backup -Force
+                $out = $json | ConvertTo-Json -Depth 20
+                [IO.File]::WriteAllText([IO.Path]::GetFullPath((Join-Path $PWD.ProviderPath $settingsPath)), $out, (New-Object System.Text.UTF8Encoding($false)))
+                if (-not (Test-CodexGateRegistration -SettingsPath $settingsPath -ExpectedHookPath $hookAbs)) {
+                    throw "写回后未找到指向 $hookAbs 的 PreToolUse 命令"
+                }
+                Write-Host "  ✅ Gate hook merged into .codex\hooks.json（backup: $backup）"
+            } else {
+                Write-Host "  ✅ Gate hook already registered in .codex\hooks.json"
+            }
+        } catch {
+            if (-not (Test-Path -LiteralPath $backup)) {
+                Copy-Item -LiteralPath $settingsPath -Destination $backup -Force
+            }
+            Write-Host "  ❌ Failed to merge .codex\hooks.json: $_"
+            Write-Host "     Manual fix: add hooks.PreToolUse -> $hookCmd"
+            Write-Host "     Backup kept at: $backup"
+            Write-Host "     Refusing to continue (invalid Codex hook config)."
+            exit 1
+        }
+    } else {
+        New-Item -ItemType Directory -Force -Path ".codex" | Out-Null
+        $entry = [PSCustomObject]@{
+            matcher = ".*"
+            hooks   = @([PSCustomObject]@{ type = "command"; command = $hookCmd; timeout = 15 })
+        }
+        $template = [PSCustomObject]@{
+            hooks = [PSCustomObject]@{ PreToolUse = @($entry) }
+        } | ConvertTo-Json -Depth 20
+        [IO.File]::WriteAllText([IO.Path]::GetFullPath((Join-Path $PWD.ProviderPath $settingsPath)), $template, (New-Object System.Text.UTF8Encoding($false)))
+        if (-not (Test-CodexGateRegistration -SettingsPath $settingsPath -ExpectedHookPath $hookAbs)) {
+            Write-Host "  ❌ .codex\hooks.json was written but registration verification failed."
+            Write-Host "     Expected command: $hookCmd"
+            exit 1
+        }
+        Write-Host "  ✅ .codex\hooks.json created with gate hook registration"
     }
 } elseif ($HookTarget) {
     Write-Host "  ⏭  Hook registration skipped（$DetectedIde uses a different registration mechanism）"
@@ -1021,8 +1192,16 @@ if (-not (Test-Path $gateTestScript)) {
     Write-Host "  ❌ Gate hook missing at $installedHook — self-test would prove nothing. Aborting."
     exit 1
 } else {
-    node $gateTestScript
-    if ($LASTEXITCODE -ne 0) { Write-Host "⚠ Self-test issues found. Review output above." }
+    $gateTestArgs = @()
+    if ($DetectedIde -eq "codex") { $gateTestArgs = @('--ide', 'codex') }
+    node $gateTestScript @gateTestArgs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "⚠ Self-test issues found. Review output above."
+        if ($DetectedIde -eq "codex") {
+            Write-Host "  ❌ Codex gate regression failed — refusing to report success."
+            exit 1
+        }
+    }
 }
 
 # ★ REQ-015：装后自检 —— 注册是「文件 + settings 双条件」，只验文件不验注册 = F3 同型静默半装。
@@ -1035,6 +1214,20 @@ if ($DetectedIde -eq "codebuddy" -and $HookTarget -and (Test-Path '.codebuddy\se
         exit 1
     }
     Write-Host "  ✅ gate hook registration verified (PreToolUse)"
+}
+
+# Codex 同型自检：文件存在 ≠ hooks.json 已注册；且命令必须指向本次安装的绝对路径。
+if ($DetectedIde -eq "codex" -and $HookTarget) {
+    $codexHooksPath = '.codex\hooks.json'
+    $expectedCodexHook = Join-Path (Get-Location).Path (Join-Path $HookTarget 'gate-check.mjs')
+    if (-not (Test-Path -LiteralPath $codexHooksPath) -or
+        -not (Test-CodexGateRegistration -SettingsPath $codexHooksPath -ExpectedHookPath $expectedCodexHook)) {
+        Write-Host "  ❌ gate hook is NOT correctly registered in .codex\hooks.json (hooks.PreToolUse)"
+        Write-Host "     Expected command: node `"$expectedCodexHook`""
+        Write-Host "     Refusing to report success (silent Codex gate failure)."
+        exit 1
+    }
+    Write-Host "  ✅ gate hook registration verified (Codex PreToolUse, absolute path)"
 }
 
 Write-Host ""
