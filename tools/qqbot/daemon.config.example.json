@@ -81,6 +81,7 @@
   },
   "watcher": {
     "idleSeconds": 900,
+    "activitySource": "auto",
     "autoQueue": true,
     "autoHandoff": true,
     "handoffGuardSec": 120,

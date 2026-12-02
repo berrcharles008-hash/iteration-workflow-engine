@@ -596,6 +596,7 @@ const WATCH = {
   idleMs: (args.idle > 0 ? args.idle : (cfg.watcher && cfg.watcher.idleSeconds) || 30) * 1000,
   root: args.watchRoot || '',
   dirs: [],
+  source: '',                                                    // ★ STEP3：当前活动源（log / history，/health 可查）
   sticky: new Map(),
   tick: 0,
   lastActivity: Date.now(),
@@ -1081,18 +1082,41 @@ function buildHeartbeatText(ms) {
   if (act) L.push('当前动作：' + act);
   return L.join('\n');
 }
+/**
+ * ★ STEP3（2026-12-02）：解析活动源。
+ *   auto（默认）= STALL 日志 watcher 可用 ⇒ log，否则回退 history；
+ *   log / history 可强制（history 保留为回滚路径）。
+ */
+function resolveActivitySource() {
+  const pref = String((cfg.watcher && cfg.watcher.activitySource) || 'auto').toLowerCase();
+  if (pref === 'log') return 'log';
+  if (pref === 'history') return 'history';
+  return (STALL && typeof STALL.activityAt === 'function') ? 'log' : 'history';
+}
+
 function watchLoop() {
   setInterval(() => {
     if (!WATCH.enabled) return;
     WATCH.tick++;
     try {
-      if (WATCH.tick % 12 === 0 && !WATCH.root) {                         // 坑 2：每 ~60s 重发现
-        const red = discoverHistoryDirs();
-        if (red.length) { WATCH.dirs = red; log('WATCH re-discovered historyDirs=' + red.length); }
+      // ★ STEP3：活动源 = IDE 日志（stall-watcher 已在实时读同一份日志）。
+      //   旧逻辑每 5s 扫全部 IDE history 根（本机 14~19 个根、29 万文件、单会话 6.5 万）
+      //   ⇒ 同步 stat 阻塞 event loop，/health 2~3s 超时、被看门狗判半死。
+      //   history 仅作 activitySource=history 的回退路径（或 --no-stall 时）。
+      const src = resolveActivitySource();
+      WATCH.source = src;
+      let nw;
+      if (src === 'log') {
+        const at = (STALL && typeof STALL.activityAt === 'function') ? Number(STALL.activityAt() || 0) : 0;
+        nw = { max: at, per: new Map([['', at]]) };
+      } else {
+        if (!WATCH.dirs.length) {
+          WATCH.dirs = discoverHistoryDirs();
+          if (WATCH.dirs.length) log('WATCH history dirs=' + WATCH.dirs.length);
+        }
+        const full = (WATCH.tick === 1) || (WATCH.tick % 12 === 0);
+        nw = newestWriteTime(full);
       }
-      // ★ FIX-25：全量周期 ~120s → ~60s —— 分桶后「漏扫」会使某个桶值陈旧 ⇒ 误判静置，须 < idleMs
-      const full = (WATCH.tick === 1) || (WATCH.tick % 12 === 0);
-      const nw = newestWriteTime(full);
       // ★ FIX-25：分桶更新 —— 每个会话各自判定「静置 → 活动」，且只作废它自己的 idle 项
       const per = (nw && nw.per) || null;
       if (per && per.size) {
@@ -1123,7 +1147,12 @@ function watchLoop() {
         }
       }
       // 全局镜像（/health · 心跳 · 会话定位用）
-      if (nw && nw.max && nw.max > WATCH.lastActivity) WATCH.lastActivity = nw.max;
+      // ★ STEP3：log 源以日志时间为准（可能早于服务启动，idleSec 才如实）；
+      //   history 源保持只前进，避免旧 mtime 把全局活动时间拉回。
+      if (nw && nw.max) {
+        if (src === 'log') WATCH.lastActivity = nw.max;
+        else if (nw.max > WATCH.lastActivity) WATCH.lastActivity = nw.max;
+      }
       const idle = Date.now() - WATCH.lastActivity;
       // ★ FIX-24：长任务心跳 —— 会话一直在动（idle < idleMs）却超过 heartbeatMs 没任何推送
       //   ⇒ 自动发一条 progress（入合并队列 ⇒ 免打扰顺延、与 done 汇总），避免长任务期间完全失联。
@@ -2981,6 +3010,7 @@ function startHttp() {
           watch: {
             enabled: WATCH.enabled, idleSeconds: WATCH.idleMs / 1000,
             dirs: WATCH.dirs.length, root: WATCH.root || 'auto',
+            source: WATCH.source || '',   // ★ STEP3：实际活动源（log / history）
             idleSec: Math.round((Date.now() - WATCH.lastActivity) / 1000),
             autoQueue: WATCH.autoQueue, autoHandoff: WATCH.autoHandoff,
             handoffGuardSec: WATCH.handoffGuardMs / 1000, handoffRunning,
@@ -3195,8 +3225,11 @@ function startHttp() {
   });
   server.on('error', (e) => {
     if (e && e.code === 'EADDRINUSE') {
-      log('[HTTP ERR] 端口 ' + port + ' 被占用 —— 可能已有实例在跑，或旧 qqbot-daemon.js 未停；'
-        + '请先停旧进程，或用 --port 换端口（当前确认模块不可用，watcher 不受影响）');
+      log('[HTTP ERR] 端口 ' + port + ' 被占用 —— 本机已有实例在跑；为避免双实例双登录/重复推送，本进程退出（exit 2）。'
+        + '请用 start-service.ps1 的端口归属检查，或先 stop 旧进程。');
+      // ★ STEP3（2026-12-02）：旧逻辑只告警继续跑 ⇒ 抢不到端口的副本仍跑 watcher，
+      //   两个实例同时处理 QQ 消息（inbox 同 msgId 双条）并各吃 ~50% CPU（实测 8:38 双实例）。
+      setTimeout(() => process.exit(2), 100);
     } else log('[HTTP ERR] ' + (e && e.message));
   });
   server.listen(port, '127.0.0.1', () => log('[HTTP] 确认注册口 http://127.0.0.1:' + port + '/request'));
@@ -4509,9 +4542,9 @@ if (require.main === module && !ASYNC_SELF_TESTS.some(Boolean)) {
   setInterval(() => { getToken(true).catch((e) => log('TOKEN REFRESH ERR: ' + e.message)); }, 90 * 60 * 1000);
 
   if (WATCH.enabled) {
-    WATCH.dirs = discoverHistoryDirs();
-    if (!WATCH.root && WATCH.dirs.length === 0) log('WATCH 未发现 IDE history 目录（CodeBuddyIDE）');
-    log('WATCH on idle=' + (WATCH.idleMs / 1000) + 's root=' + (WATCH.root || 'auto') + ' dirs=' + WATCH.dirs.length);
+    // ★ STEP3：history 目录改为 lazily 发现（仅 activitySource=history 时），启动不再扫全库。
+    log('WATCH on idle=' + (WATCH.idleMs / 1000) + 's root=' + (WATCH.root || 'auto')
+      + ' source=' + String((cfg.watcher && cfg.watcher.activitySource) || 'auto'));
     // ★ FIX-36：治理参数与静默状态可见（重启后静默不丢 ⇒ 这里要能看出来）
     log('FIX-36 params: taskGate=' + WATCH.taskGate + ' minGap=' + (WATCH.idleMinGapMs / 1000) + 's cooldown='
       + (WATCH.idleCooldownMs / 1000) + 's taskGateRecheck=' + (WATCH.taskGateRecheckMs / 1000) + 's snoozeFile=' + snoozeFilePath());
@@ -4519,7 +4552,7 @@ if (require.main === module && !ASYNC_SELF_TESTS.some(Boolean)) {
     log('FIX-40 params: skipIdleWhenNoActive=' + WATCH.skipIdleWhenNoActive);   // ★ 第⑤闸：无活跃迭代（ACTIVE=none）不登记静置接管邀请
     loadSnooze();
     if (SNOOZE.until > Date.now()) log('[SNOOZE] 生效中 scope=' + SNOOZE.scope + ' 至 ' + snoozeLabel(SNOOZE.until));
-    watchLoop();
+    // ★ STEP3：watchLoop 移到 STALL 创建之后启动（log 源依赖 STALL.activityAt）
   } else log('WATCH off (--no-watch)');
 
   // ★ TOOL-MEMBERSTALL（2026-10-14）：成员卡死 watcher —— 与 watch 同进程 tick（每 tick 续写心跳，
@@ -4551,6 +4584,9 @@ if (require.main === module && !ASYNC_SELF_TESTS.some(Boolean)) {
         Math.max(2000, Number(STALL.cfg.tickMs) || 5000));
     } else log('[STALL] watcher 关闭（stallWatcher.enabled=false）');
   } else log('[STALL] watcher 关闭（--no-stall）');
+
+  // ★ STEP3：STALL 就绪后再启动活动轮询 —— log 源依赖 STALL.activityAt()
+  if (WATCH.enabled) watchLoop();
 
   // ★ TOOL-AUTORESUME（2026-10-29）：常驻「上限暂停 → 自动续跑」检测（A'）。
   //   为什么不再让 team 成员 waiter 每 75s 轮询：2026-10-28 实测它自己 max_turns=8 就先触顶

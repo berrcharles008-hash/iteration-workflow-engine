@@ -28,6 +28,20 @@ if (-not (Test-Path -LiteralPath $wd)) { Write-Host "watchdog not found: $wd"; e
 $port = Get-QqbotListenPort $qaDir
 $tag = Get-QqbotInstanceTag $qaDir
 
+# ---- cross-process watchdog start lock (STEP3, 2026-12-02) ---------------------
+# Same race as start-service.ps1: several logon/5-min invocations can all pass the
+# scoped-process guard before any child exists.
+$mtxKey = $tag
+if (-not $mtxKey) { $mtxKey = Split-Path (Split-Path $qaDir -Parent) -Parent | Split-Path -Leaf }
+$mtx = New-Object System.Threading.Mutex($false, ('Local\qqbot-watchdog-' + $mtxKey))
+$mtxGot = $false
+try { $mtxGot = $mtx.WaitOne(0) }
+catch [System.Threading.AbandonedMutexException] { $mtxGot = $true }
+if (-not $mtxGot) {
+  Write-Host 'another watchdog start is in progress (mutex) -- skip start'
+  exit 0
+}
+
 $procs = Get-QqbotProcs $qaDir 'qqbot-watchdog.js'
 if ($procs.Scoped.Count -gt 0) {
   Write-Host ('watchdog already running pid ' + $procs.Scoped[0].ProcessId)

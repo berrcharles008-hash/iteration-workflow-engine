@@ -526,7 +526,11 @@ function createStallWatcher(o) {
     //   StreamParser 多行 args 里的 `EMFILE` 碎片 ⇒ 误发 emfile/hoststarvation/filelimit 三卡）。
     const at = (t == null) ? (lastTs || now) : t;
     if (t != null) lastTs = t;
-    S.lastLineAt = now;
+    // ★ STEP3（2026-12-02）：活动时间取「行内时间戳」，不再取读入时刻 ——
+    //   启动回填历史日志时若用 now，会把几小时前的旧行误判成刚刚活跃；
+    //   无时间戳的续行仍继承上一条记录时间（见上方 at 的语义），并夹到 now 防时钟漂移。
+    const lineAt = Math.min(at, now);
+    if (!S.lastLineAt || lineAt > S.lastLineAt) S.lastLineAt = lineAt;
 
     // 会话活跃：任一跟踪会话的 id 出现在本行
     if (S.convs.size) for (const conv of S.convs.keys()) if (line.indexOf(conv) >= 0) touchConv(conv, at);
@@ -931,12 +935,16 @@ function createStallWatcher(o) {
       sent: S.sentCount,
       ticks: ticks,
       lastLineAgoSec: S.lastLineAt ? Math.round((nowFn() - S.lastLineAt) / 1000) : null,
+      lastLineAt: S.lastLineAt || 0,
       // ★ TOOL-AUTORESUME：上限暂停卡是否被 waiter 接管（present=true ⇒ 不发卡）
       waiter: (function () { const w = waiterState(nowFn()); return { present: w.present, failed: w.failed, status: w.status, conv: shortConv(w.conv), member: w.member || '' }; })(),
     };
   }
 
-  return { cfg: cfg, tick: tick, evaluate: evaluate, decide: decide, ingestLine: ingestLine, classify: classify, status: status, restore: restore, _state: S, _reader: R, _buildText: buildText };
+  // ★ STEP3（2026-12-02）：供 qqbot-service 的 watchLoop 读取活动时间（无 I/O）。
+  function activityAt() { return S.lastLineAt || 0; }
+
+  return { cfg: cfg, tick: tick, evaluate: evaluate, decide: decide, ingestLine: ingestLine, classify: classify, status: status, activityAt: activityAt, restore: restore, _state: S, _reader: R, _buildText: buildText };
 }
 
 // ══════════════════════════════════════════════════════════════

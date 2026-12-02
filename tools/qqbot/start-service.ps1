@@ -13,9 +13,8 @@ param(
 #   1. the "already running" guard is scoped to THIS project's <qaDir>\qqbot-service.js
 #      (the old '*qqbot-service.js*' wildcard also matched another project's service);
 #   2. two fail-closed gates run before anything is spawned: env credentials (exit 3) and
-#      port ownership (exit 4). qqbot-service.js only logs EADDRINUSE and keeps running,
-#      which produces a WS double-login plus duplicated pushes (qqbot-watchdog.js:13-14),
-#      so the check has to happen here -- service.js is deliberately untouched;
+#      port ownership (exit 4). STEP3 (2026-12-02) additionally makes qqbot-service.js
+#      exit(2) on EADDRINUSE, so a duplicate can no longer keep running as a zombie;
 #   3. the service is started with an absolute script path plus a per-project instance tag
 #      so the watchdog can scope its own process match (see _qqbot-common.ps1).
 $ErrorActionPreference = 'Continue'
@@ -34,6 +33,20 @@ if (-not (Test-Path -LiteralPath $common)) {
 if (-not (Test-Path $svc)) { Write-Host "service not found: $svc"; exit 1 }
 
 $port = Get-QqbotListenPort $qaDir
+
+# ---- cross-process start lock (STEP3, 2026-12-02) ------------------------------
+# The 5-min host task and the logon trigger can race: both may pass the port/process
+# gates before either child binds. A named mutex serializes the check-and-spawn window.
+$mtxKey = Get-QqbotInstanceTag $qaDir
+if (-not $mtxKey) { $mtxKey = Split-Path $proj -Leaf }
+$mtx = New-Object System.Threading.Mutex($false, ('Local\qqbot-start-' + $mtxKey))
+$mtxGot = $false
+try { $mtxGot = $mtx.WaitOne(0) }
+catch [System.Threading.AbandonedMutexException] { $mtxGot = $true }
+if (-not $mtxGot) {
+  Write-Host 'another start is already in progress (mutex) -- skip start'
+  exit 0
+}
 
 # ---- gate 1: env credentials (fail-closed, D-4) --------------------------------
 $hits = @(Get-QqbotEnvCredHits)
