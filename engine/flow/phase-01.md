@@ -160,12 +160,12 @@
 
 **执行流程**：
 1. **打类型标签**：按 04 任务清单的文件分布占比最大者取 4 类之一 —— `page`（页面）/ `backend`（后端接口流程）/ `engine`（引擎工具门禁）/ `defect`（缺陷修复）；
-2. **查基线**：读 `runtime/metrics/estimate-baseline.json` 取本类型分位（`p25`/`median`/`p75`）；样本 < `sample_gate`(5) ⇒ 回退 `global` 并在 `estimate_basis` 标注「回退全局」；
+2. **查基线**：读 `runtime/metrics/estimate-baseline.json` 的 `calibers.log.types[{类型}]`（顶层 `types` 即 log 口径，二者等价）；类型样本 < `sample_gate`(5) ⇒ 回退 `calibers.log.global` 并标注「回退全局」；**log 口径 global 仍 < gate（分位为 null）⇒ 转人工估值并标注「log 口径 n<N，无分位」**；★ 不得跨口径借用 `calibers.old`（旧源口径仅供对比）；`p10`/`p90` 已输出但暂不参与取值（`lo`=`p25`、`hi`=`p75` 不变）；
 3. **写 5 字段（stage="01"）**：`estimate_net_h` = 类型 `median`；`estimate_lo` = `p25`；`estimate_hi` = `p75`；`estimate_stage` = `"01"`；`estimate_basis` = `"{类型}:{规模档}"`（规模档人工登记，本期不做自动抽取）；
 4. 初估值记入 `01-需求记录.md`；03 覆盖写后**不回改** 01 记录。
 
-**锚点登记（H3，2026-11-25 起强制）**：读 `estimate-baseline.json` 的 `types[{类型}]` 与近 5 个同类迭代
-`iterations[].net_h`，在 `01-需求记录.md` 写一行「预估锚点：同类历史实际中位 X h（n=N，P25/P75 = a/b）」；
+**锚点登记（H3，2026-11-25 起强制）**：读 `estimate-baseline.json` 的 `calibers.log.types[{类型}]` 与近 5 个同类迭代
+（`iterations[]` 逐行带 `caliber`，**只取 `caliber="log"` 的行**）`net_h`，在 `01-需求记录.md` 写一行「预估锚点：同类历史实际中位 X h（n=N，P25/P75 = a/b）」；
 本次估值偏离该中位 >50% 时须在同一行写明理由（如「含跨仓回流」「首做无先例」）。
 无锚点且无数值的 01 记录视为 step-2-7 未完成。
 
@@ -175,6 +175,6 @@
    ★ 2026-10-14 实跑教训：对**已是 completed** 的步骤执行 `step-complete` 会走「无需变更（幂等）」分支、**提前返回而不落盘** ⇒ canonical 侧新键不会同步到 IDE 侧（`validate-state.py` 读的是 IDE 侧，故会「假绿」）；
 3. **收口**：`python scripts/validate-state.py` → [R9] `check_estimate` ERROR 0。
 
-**基线重建**（路径相对引擎根）：`node runtime/metrics/gen-estimate-baseline.mjs`（无 `--force` 且当日已生成 ⇒ 跳过；重算才加 `--force`）。
+**基线重建**（路径相对引擎根）：`node runtime/metrics/gen-estimate-baseline.mjs`（无 `--force` 且当日已生成 ⇒ 跳过；重算才加 `--force`）。★ `refresh-metrics` 成功尾巴已自动 `--force` 重建（失败只 warn），本命令手动跑仅用于调试或改口径常量后。
 
 **引号陷阱（★ 落盘纪律）**：`estimate_stage` 必须带引号写为 `"01"` / `"03"` —— 未加引号时 YAML 解析为 int `1`/`3`，[R9] 按 §3.3 逐字判红（命令通道 `state-apply.py set_scalar` 默认 `quote=True`，不产此坑）。
