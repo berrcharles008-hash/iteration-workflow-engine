@@ -30,6 +30,7 @@ const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
 const runner = require('./runner.js');
+const { buildDocOutline } = require('./doc-outline.js');
 
 const HUB_DIR = __dirname;
 const SESSIONS_DIR = runner.SESSIONS_DIR;
@@ -1346,6 +1347,24 @@ const DOC_CSS = 'body{max-width:860px;margin:0 auto;padding:12px;font-family:-ap
   + 'code{background:#f4f4f4;padding:1px 4px;border-radius:3px;font-size:13px}pre{background:#f6f8fa;padding:10px;overflow-x:auto;border-radius:4px}pre code{background:none}'
   + 'h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #bbb;margin:0;padding-left:10px;color:#555}'
   + '.meta{color:#888;font-size:12px;margin:8px 0}.it{font-size:13px;color:#666;margin-top:14px;border-bottom:1px solid #eee}a{word-break:break-all}';
+// ★ 2026-12-02：/doc Markdown 页的服务端大纲样式（docListHtml 不引用本段）
+const DOC_VIEW_CSS = 'body.doc-view{max-width:1160px}'
+  + '.doc-layout{max-width:860px;margin:0 auto}'
+  + '.doc-layout.has-outline{max-width:1120px;display:grid;grid-template-columns:220px minmax(0,860px);gap:24px;align-items:start}'
+  + '.doc-main{min-width:0}'
+  + '.doc-outline{box-sizing:border-box;min-width:0;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;border-right:1px solid #eee;padding-right:12px;font-size:13px}'
+  + '.doc-outline .t{font-weight:600;color:#666;font-size:12px;letter-spacing:.04em;margin:0 0 6px}'
+  + '.doc-outline ul{list-style:none;margin:0;padding:0}'
+  + '.doc-outline li{margin:0}'
+  + '.doc-outline a{display:block;padding:3px 6px;border-left:2px solid transparent;color:#333;text-decoration:none;line-height:1.45}'
+  + '.doc-outline a:hover{background:#f5f7fa;border-left-color:#bbb}'
+  + '.doc-outline .lv1{font-weight:600}'
+  + '.doc-outline .lv2{padding-left:10px}'
+  + '.doc-outline .lv3{padding-left:20px}'
+  + '.doc-outline .lv4{padding-left:30px}'
+  + '.doc-outline .lv5{padding-left:40px}'
+  + '.doc-outline .lv6{padding-left:50px}'
+  + '@media(max-width:900px){.doc-layout.has-outline{display:block}.doc-outline{position:static;max-height:40vh;border-right:0;border:1px solid #eee;border-radius:6px;padding:8px 10px;margin-bottom:12px}}';
 function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -1462,15 +1481,32 @@ function docListHtml(ctx) {
 function docHtml(ctx, rel, md) {
   const cdnA = 'https://registry.npmmirror.com/marked/12.0.2/files/lib/marked.umd.js';
   const cdnB = 'https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.umd.js';
-  const mdJson = JSON.stringify(md).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  // ★ 2026-12-02：服务端预生成大纲 + 标题锚点；.txt/raw 通道不受影响
+  const isMarkdown = path.extname(rel).toLowerCase() === '.md';
+  let outline = { md: md, items: [], hasManualToc: false };
+  if (isMarkdown) {
+    try { outline = buildDocOutline(md, { maxLevel: 6 }); }
+    catch (e) { /* 大纲失败不影响正文：回退原始 md */ }
+  }
+  const showOutline = outline.items.length >= 2 && !outline.hasManualToc;
+  const outlineHtml = showOutline
+    ? '<aside class="doc-outline" aria-label="文档大纲"><div class="t">大纲</div><ul>'
+      + outline.items.map((it) => '<li class="lv' + it.level + '"><a href="#' + escapeHtml(it.slug) + '">' + escapeHtml(it.text) + '</a></li>').join('')
+      + '</ul></aside>'
+    : '';
+  const mdJson = JSON.stringify(outline.md).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   const script =
     'var md=' + mdJson + ';var c=document.getElementById("c");'
-    + 'function raw(){c.innerHTML="<pre>"+md.replace(/[&<>]/g,function(x){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[x]})+"</pre>";}'
+    + 'function raw(){var o=document.querySelector(".doc-outline");if(o){o.style.display="none";}c.innerHTML="<pre>"+md.replace(/<a id="[^"]*"><\\/a>/g,"").replace(/[&<>]/g,function(x){return{"&":"&amp;","<":"&lt;",">":"&gt;"}[x]})+"</pre>";}'
     + 'try{if(window.marked&&marked.parse){c.innerHTML=marked.parse(md)}else{raw()}}catch(e){raw()}';
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-    + '<title>' + escapeHtml(rel) + '</title><style>' + DOC_CSS + '</style></head><body>'
+    + '<title>' + escapeHtml(rel) + '</title><style>' + DOC_CSS + DOC_VIEW_CSS + '</style></head><body class="doc-view">'
+    + '<div class="doc-layout' + (showOutline ? ' has-outline' : '') + '">'
+    + outlineHtml
+    + '<main class="doc-main">'
     + '<div class="meta"><a href="' + pfx(ctx, '/doc/list') + (ctx.docKey ? '?key=' + encodeURIComponent(ctx.docKey) : '') + '">← 文档列表</a> ｜ ' + escapeHtml(rel) + '</div>'
     + '<div id="c">加载渲染器…</div>'
+    + '</main></div>'
     + '<script src="' + cdnA + '"><\/script>'
     + '<script>window.marked||document.write(\'<script src="' + cdnB + '"><\\/script>\')<\/script>'
     + '<script>' + script + '<\/script></body></html>';
