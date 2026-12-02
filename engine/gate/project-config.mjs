@@ -82,13 +82,24 @@ export function parseScalars(text) {
   const errors = [];
   const lines = String(text == null ? '' : text).replace(/^\uFEFF/, '').split(/\r?\n/);
   let section = null;
+  let listItemIndent = null;
 
   lines.forEach((line, idx) => {
     const no = idx + 1;
     if (/^\s*(#|$)/.test(line)) return;
+    // ★ C-12（2026-12-01）：列表项自身与其余行分开处理 —— 记录列表项缩进，
+    //   其子键（如 paths.frontend_projects[].src）属三级结构，不再误报「缩进过深」。
+    const listItem = /^(\s*)-(?:\s+|$)/.exec(line);
+    if (listItem) {
+      const indent = listItem[1].length;
+      if (indent === 0) section = null;
+      listItemIndent = indent;
+      return;
+    }
     const m = /^(\s*)([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
     if (!m) {
-      if (/^\s*-/.test(line)) return;                       // 列表项：有意忽略
+      const lineIndent = (/^\s*/.exec(line) || [''])[0].length;
+      if (listItemIndent !== null && lineIndent > listItemIndent) return;
       if (line.indexOf('：') >= 0) {
         errors.push(`L${no}: 含中文冒号（：），YAML 须用 ASCII 冒号（:）⇒ 该行被忽略`);
         return;
@@ -99,6 +110,12 @@ export function parseScalars(text) {
     const indent = m[1].length;
     const key = m[2];
     const raw = m[3];
+
+    // 缩进仍深于当前列表项 ⇒ 是该列表项的子键，本读取器不解析、也不诊断。
+    if (listItemIndent !== null) {
+      if (indent > listItemIndent) return;
+      listItemIndent = null;
+    }
 
     if (indent === 0) {
       if (raw === '' || raw.startsWith('#')) {
