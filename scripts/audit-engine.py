@@ -998,7 +998,7 @@ def _a10d():
             os.path.join(SKILL_ROOT, 'CONTRIBUTING.md')]
     tok_re = re.compile(r'`([A-Za-z0-9_./-]+\.(?:md|py|mjs|json|yaml|yml|ps1|sh))`')
     link_re = re.compile(r'\]\(([^)#?\s]+)\)')
-    bases = _a12_bases()
+    bases = ['engine', 'scripts', 'project', '.']
     missing = 0
     for d in docs:
         if not os.path.isfile(d):
@@ -1017,7 +1017,7 @@ def _a10d():
                     continue
                 A10_STAT['d_total'] += 1
                 paths = [os.path.join(SKILL_ROOT, target), os.path.join(ddir, target)]
-                paths += [os.path.join(b, target) for b in bases]
+                paths += [os.path.join(SKILL_ROOT, b, target) for b in bases]
                 if not any(os.path.isfile(p) for p in paths):
                     missing += 1
                     err('A10-d', '%s:%d %s（%s）'

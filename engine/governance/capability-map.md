@@ -93,7 +93,7 @@
 | 预估与偏差 | `estimate_*` 5 字段（[R9] 成组 / 数值 / 枚举）+ 看板三列现算（不落 state） | `scripts/validate-state.py` · `../state/state-protocol.md` §3.3 · 项目侧 tools/gen_iteration_board.py | ✅ |
 | 引擎冻结基线 | `engine_baseline` 5 根位 sha + commit；幂等 / 四分类 / 还原清单（F1 · 2026-11-20-002） | `scripts/state-apply.py` `freeze-*` · `../state/state-protocol.md` §9.8 | ✅ |
 
-## 6. 协作与异步（9）
+## 6. 协作与异步（8）
 
 | 能力 | 说明 | 落点 | 状态 |
 |:--|:--|:--|:--:|
@@ -105,7 +105,6 @@
 | 确认门 QQ 登记 | 未登记 ⇒ 单向提醒（G1） | `engine/gate/gate-check.mjs` | ✅ |
 | 接管会话面板 | hub 确认/接管/派发（共享型可选组件；`-WithSessionHub` 只分发代码，不登记项目/不起服务） | 宿主层 %LOCALAPPDATA%\codebuddy-hub（源 = 引擎仓库 tools/session-hub/） | ✅ |
 | 成员等待协议 | 回合内等待（team-out 标记分片轮询 ≤10min + 总 30min 超时兜底） | `../flow/phase-04.md` · `../collab/team-agent-strategy.md` | ⏳ |
-| Codex 宿主 Team 等待 | `spawn_agent` / `wait_agent` 映射；主 Agent 结束回合前必须收口；无 team-wait-guard / auto-resume（未验证） | `../flow/phase-04.md` · `../collab/team-agent-strategy.md` | ✅ |
 
 ## 7. 质量与审计（14）
 

@@ -79,7 +79,7 @@
 | 4 | **禁内联 python 直改 `state.yaml`**（M2） | 绕过 version/backup/events/validate 四道关；手写路径已由门禁拦截 |
 
 ```bash
-python {IDE}/skills/iteration-workflow/scripts/state-apply.py append-steps \
+python .codebuddy/skills/iteration-workflow/scripts/state-apply.py append-steps \
   --steps "step-1-summary|迭代总结|pending|true;step-2-issues|问题清单|pending|true;step-3-patterns|模式沉淀|pending|false;step-3-5-workflow-audit|工作流一致性审计|pending|true;step-3-6-attribution|偏差归因|pending|false;step-4-actions|行动项|pending|false;step-5-lessons|正向模式提炼|pending|true;step-6-archive|回顾归档（释放 ACTIVE）|pending|true"
 ```
 
@@ -254,7 +254,7 @@ lines[end:end] = out          # ★ 块末追加（唯一正确形态）
   投影数据源含 `phase-aggregates.csv`（由 `phase-align` 从 state + 消息库重算）——07 条目刚写入 state
   ⇒ 必须**先重算聚合**再刷投影；只重刷看板不足（除非其后恰有一次全量刷新，不可依赖）。
   命令（CWD 无关，脚本自推导路径）：
-  - `node {IDE}/skills/iteration-workflow/runtime/metrics/refresh-metrics.mjs --force`
+  - `node .codebuddy/skills/iteration-workflow/runtime/metrics/refresh-metrics.mjs --force`
     （全链：扫描 → 迭代对齐 → 阶段聚合 → board 强刷；`--force` 绕过 board 6h 节流）
   - `python tools/gen_doc_index.py`（同族索引；`--check` 为只读核验）
   - `python tools/gen_iteration_board.py --report`（汇报看板 `项目管理/一期汇报看板.html`；
@@ -311,7 +311,7 @@ python "scripts/state-apply.py" set-block --file <json>
 > ⇒ 不依赖 ACTIVE 是否已释放，放在 ② 前后皆可。
 
 ```powershell
-$score = "{IDE}/skills/iteration-workflow/runtime/metrics/score-run.mjs"
+$score = ".codebuddy/skills/iteration-workflow/runtime/metrics/score-run.mjs"
 if (Test-Path $score) { node $score --iteration "<迭代ID>" } else { Write-Output "SKIP(no metrics)" }
 ```
 
