@@ -4,6 +4,8 @@
 > 进入阶段时 Agent 从本文件提取对应阶段的步骤，写入 `state.yaml` 的 `phase_steps`。
 > 回退阶段时从本文件获取默认步骤清单（见 [../state/state-protocol.md](../state/state-protocol.md) §5.2）。
 > ★ **「强制」列与「触发条件」列仅为引用展示**：`mandatory` 的唯一权威源 = `complexity-scoring.md` §二（SKILL.md 原则 12 附注）；本文件不重复默认值语义，冲突时以该表为准。
+> ★ **判据不在此文件**：`exit_criteria` / `pack_inputs` 的唯一机器可读源为 `engine/flow/node-spec/<phase>/<step-id>.yaml`（见 `design/m1-resume-contract.md` §2）；本文件只保留人读步骤与引用。
+> 判据定义校验：`python scripts/validate-node-spec.py`（M1；定义文件在 `engine/flow/node-spec/<phase>/<step-id>.yaml`）。
 
 ---
 

@@ -1102,6 +1102,7 @@ python {IDE}/skills/iteration-workflow/scripts/state-apply.py resume [--json]
 
 - 返回：`iteration_status` / `current_phase` / **下一步行动**（`in_progress` → `pending`(mandatory) → `pending`(可选) → 待 `phase-advance` → 收尾）/ blockers / 最近 3 条 events
 - **硬约束**：在 `mkdir` 锁之前返回 ⇒ 不建锁、不备份、不写 state 与 ACTIVE（可用 mtime 前后比对验证）
+- **扩展作用域（v2）**：`resume --assert` 默认 `fast`，仍满足上述只读约束；`--slow` 允许白名单构建命令写 `obj/` `bin/` 等产物，但不得写 state / ACTIVE / snapshots / events / `gate-audit.log`。定义见 `design/m1-resume-contract.md` §0。
 
 **`rotate-team` —— 会话/模型切换后接手**
 

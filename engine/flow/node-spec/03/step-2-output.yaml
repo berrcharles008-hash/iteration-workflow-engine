@@ -1,0 +1,43 @@
+# M1 单节点试点：03 技术方案 / step-2-output
+# 判据唯一源（m1-resume-contract.md §2）；M1 只读求值，不参与阶段推进。
+# 历史/未钉 ref 的 state 可用 `resume --assert --ref 03/step-2-output` 只读定位，无需写 state。
+step_id: step-2-output
+version: 1
+artifact: "docs/iterations/{iteration_id}/03-技术方案/03-技术方案.md"
+exit_criteria:
+  - id: ec-file
+    desc: 产物存在且非空
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-anchor
+    desc: 必需章节齐全
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "## 结论摘要"
+        - "## 1. 现状与痛点"
+        - "## 2. 改造方案"
+        - "### 2.2 数据流设计"
+        - "## 3. 代码改动范围"
+        - "### 3.0 改动点锚点表"
+        - "## 4. 接口设计"
+        - "## 5. 验收断言"
+        - "## 6. 命名冲突预检"
+        - "## 7. 开发阶段拆解"
+        - "## 8. 决策点"
+        - "## 9. 回滚方案"
+      mode: all
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/01-需求分析与设计/01-需求记录.md"
+    anchor: "结论摘要"
+    max_lines: 40
+  - path: "docs/iterations/{iteration_id}/02-需求评审/02-需求评审.md"
+    anchor: "评审结论"
+    max_lines: 40
+  - path: "{engine}/project/project.manifest.yaml"
+    anchor: null
+    max_lines: 80
