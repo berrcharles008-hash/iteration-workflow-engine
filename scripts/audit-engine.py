@@ -590,6 +590,32 @@ def a5_gov_docs():
 
 
 # ── A6 回流水位 ─────────────────────────────────────────────
+A6_EXTS = ('.md', '.py')
+A6_SKIP_DIRS = {'__pycache__'}
+
+
+def _a6_files(root, sub):
+    """收集 `root/<sub>` 下参与 A6 比对的文本文件（相对路径 → 绝对路径）。
+
+    ★ 2026-12-03（#87）：A6 原只 `os.listdir` 顶层 ⇒ `engine/flow/*` 与
+      `engine/flow/node-spec/*` 不在比对面。改为递归，后缀仍限 `.md` / `.py`；
+      `.mjs` 不纳入（`engine/gate/gate-check.mjs` 有 Codex 独立运行时 marker，
+      属预期宿主差异）。
+    """
+    base = os.path.join(root, sub)
+    out = {}
+    if not os.path.isdir(base):
+        return out
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in A6_SKIP_DIRS)
+        for fn in sorted(filenames):
+            if not fn.endswith(A6_EXTS):
+                continue
+            rel = os.path.relpath(os.path.join(dirpath, fn), base).replace(os.sep, '/')
+            out[rel] = os.path.join(dirpath, fn)
+    return out
+
+
 def a6_reflux(src_dir):
     if not src_dir:
         skip('A6', '未提供源仓库路径（--src 或环境变量 IWF_ENGINE_SRC）⇒ 跳过')
@@ -603,27 +629,32 @@ def a6_reflux(src_dir):
         err('A6', '源仓库路径疑似传了上级目录（应传引擎仓库根，含 engine/ 与 scripts/）: %s' % src_dir)
         return
     diffs = []
+    checked = 0
     for sub in ('engine', 'scripts'):
-        d = os.path.join(SKILL_ROOT, sub)
-        s = os.path.join(src_dir, sub)
-        if not os.path.isdir(d):
+        local = _a6_files(SKILL_ROOT, sub)
+        source = _a6_files(src_dir, sub)
+        if not local and not source:
             continue
-        for fn in sorted(os.listdir(d)):
-            if not fn.endswith(('.md', '.py')):
+        # ★ 2026-12-03（#87）：按并集双向比对 —— 既查项目侧是否漏回流，
+        #   也查源仓库是否缺文件；原实现只遍历项目侧，源仓库新增文件不可见。
+        for rel in sorted(set(local) | set(source)):
+            checked += 1
+            if rel not in source:
+                diffs.append('%s/%s（项目侧缺失）' % (sub, rel))
                 continue
-            b = os.path.join(s, fn)
-            if not os.path.isfile(b):
-                diffs.append('%s/%s（源仓库缺失）' % (sub, fn))
+            if rel not in local:
+                diffs.append('%s/%s（源仓库缺失）' % (sub, rel))
                 continue
             # 源仓库为模板形态（含 {{…}} 占位）⇒ 宽松比对：剥掉占位符标记后再看
-            ta = re.sub(r'\{\{[^}]*\}\}', '', read(os.path.join(d, fn)))
-            tb = re.sub(r'\{\{[^}]*\}\}', '', read(b))
+            ta = re.sub(r'\{\{[^}]*\}\}', '', read(local[rel]))
+            tb = re.sub(r'\{\{[^}]*\}\}', '', read(source[rel]))
             if ta.strip() != tb.strip():
-                diffs.append('%s/%s' % (sub, fn))
+                diffs.append('%s/%s' % (sub, rel))
     if diffs:
-        warn('A6', '与源仓库不一致 %d 项：%s' % (len(diffs), ', '.join(diffs[:12])))
+        warn('A6', '与源仓库不一致 %d 项（覆盖 %d 文件）：%s'
+             % (len(diffs), checked, ', '.join(diffs[:12])))
     else:
-        ok('A6', '与源仓库一致')
+        ok('A6', '与源仓库一致（覆盖 %d 文件）' % checked)
 
 
 # ── A10 通用性自检（★ 2026-10-24 迭代 2026-10-24-001 · 批次 0）───────────
