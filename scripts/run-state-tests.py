@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""state-apply 回归测试（PERF-1 · T1~T29 · ★ FIX-49 v2.4 更新）
+"""state-apply 回归测试（PERF-1 · T1~T37 · ★ FIX-49 v2.4 更新）
 
 用法（从项目根执行）:
   python {IDE}/skills/iteration-workflow/scripts/run-state-tests.py
@@ -50,6 +50,7 @@
 退出码: 0 = 全部通过；1 = 存在失败。
 """
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -266,6 +267,7 @@ def frun(cmd):
 def run(cmd, extra_env=None):
     env = dict(os.environ)
     env['STATE_APPLY_ROOT'] = str(TESTROOT)
+    env['STATE_APPLY_NODE_SPEC_DIR'] = str(TESTROOT / 'node-spec')
     # ★ FIX-49：清继承的宿主身份源 —— 否则父进程环境（IDE 会话）会改写 SIDE 解析，
     #   用例不可复现。纯靠脚本自身位置层解析（= CANON_IDE）或用例显式注入。
     for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR',
@@ -334,7 +336,7 @@ def version_of(p):
 
 
 def main():
-    say('=== state-apply 回归测试（T1~T29 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
+    say('=== state-apply 回归测试（T1~T37 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
     if not APPLY.exists():
         say('找不到 state-apply.py')
         return 1
@@ -993,6 +995,209 @@ def main():
     check('T29f Codex 注入宿主优先于对侧 PROJECT_DIR', ok,
           'rc={} v={}'.format(rc, version_of(side_state(CODEX_IDE))))
 
+    # ★ M1 回流（A3）：node-spec + resume --assert/--pack（契约 T1/T4/T5/T6a/T7/T8/T9/T10/T11）
+    def _spec_hash(text):
+        import yaml
+        spec = yaml.safe_load(text)
+        return hashlib.sha256(json.dumps(spec, sort_keys=True, ensure_ascii=False,
+                                         separators=(',', ':')).encode('utf-8')).hexdigest()[:8]
+
+    def _node_state(spec_ref='', spec_hash_value='', step_id='step-A', status='pending'):
+        blk = ['phase_steps:',
+               '  - id: "%s"' % step_id,
+               '    name: "%s"' % step_id,
+               '    mandatory: true',
+               '    status: "%s"' % status]
+        if spec_ref:
+            blk += ['    node_spec_ref: "%s"' % spec_ref,
+                    '    node_spec_hash: "%s"' % spec_hash_value]
+        s = SEED.format(iid=IID)
+        s = re.sub(r'(?ms)^phase_steps:\n(?:  .*\n)+', '\n'.join(blk) + '\n', s)
+        s = re.sub(r'(?m)^current_phase:.*$', 'current_phase: "03"', s)
+        return s
+
+    NODE_SPEC = '''step_id: step-2-output
+version: 1
+artifact: docs/iterations/TEST-STATE-APPLY/03-技术方案/03-技术方案.md
+exit_criteria:
+  - id: ec-file
+    desc: file
+    check: file_exists
+    args:
+      path: "{artifact}"
+  - id: ec-head
+    desc: head
+    check: has_headings
+    args:
+      path: "{artifact}"
+      headings: ["## 1. 现状与痛点", "## 2. 改造方案"]
+      mode: all
+  - id: ec-slow
+    desc: slow
+    check: cmd_zero
+    tier: slow
+    args:
+      cmd: "python {engine}/scripts/doc_lint.py {artifact}"
+      timeout_s: 30
+  - id: ec-bad
+    desc: bad
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "rm -rf /"
+pack_inputs:
+  - path: "docs/requirements/req.md"
+    anchor: "系统支撑-25"
+    max_lines: 5
+'''
+
+    def _setup_node_spec(spec_text, state_text, write_docs=True):
+        setup(state_text)
+        d = TESTROOT / 'node-spec' / '03'
+        d.mkdir(parents=True, exist_ok=True)
+        (d / 'step-2-output.yaml').write_text(spec_text, encoding='utf-8', newline='')
+        if write_docs:
+            art = TESTROOT / 'docs' / 'iterations' / IID / '03-技术方案' / '03-技术方案.md'
+            art.parent.mkdir(parents=True, exist_ok=True)
+            art.write_text('# 03\n\n## 1. 现状与痛点\n\n## 2. 改造方案\n', encoding='utf-8', newline='')
+            req = TESTROOT / 'docs' / 'requirements' / 'req.md'
+            req.parent.mkdir(parents=True, exist_ok=True)
+            req.write_text('## 系统支撑-25\n- REQ-X\n', encoding='utf-8', newline='')
+
+    # T30：unconfigured（契约 T1）
+    setup(seed_state())
+    rc, out = run(['resume', '--assert', '--json'])
+    try:
+        j = json.loads(out)
+    except Exception:
+        j = {}
+    nxt = j.get('next') or {}
+    ns = nxt.get('node_spec') or {}
+    wg = j.get('write_guard') or {}
+    ok = (rc == 0 and ns.get('status') == 'unconfigured'
+          and (nxt.get('criteria_summary') or {}).get('total') == 0
+          and wg.get('scanned') is True and wg.get('scope') == 'control-plane'
+          and not (wg.get('violations') or []))
+    check('T30 旧 state 无 node_spec_ref ⇒ unconfigured（契约 T1）', ok,
+          'rc={} ns={} wg={}'.format(rc, ns.get('status'), wg.get('scope')))
+
+    # T31：pack hash 确定性（契约 T4）
+    h1 = _spec_hash(NODE_SPEC)
+    _setup_node_spec(NODE_SPEC, _node_state('03/step-2-output', h1))
+    rc1, out1 = run(['resume', '--pack', '--json'])
+    rc2, out2 = run(['resume', '--pack', '--json'])
+    try:
+        j1 = json.loads(out1); j2 = json.loads(out2)
+    except Exception:
+        j1 = {}; j2 = {}
+    spec2 = NODE_SPEC.replace('version: 1', 'version: 2')
+    (TESTROOT / 'node-spec' / '03' / 'step-2-output.yaml').write_text(
+        spec2, encoding='utf-8', newline='')
+    rc3, out3 = run(['resume', '--pack', '--json'])
+    try:
+        j3 = json.loads(out3)
+    except Exception:
+        j3 = {}
+    ok = (rc1 == 0 and rc2 == 0 and j1.get('ok') and j2.get('ok')
+          and j1.get('pack_hash') and j1.get('pack_hash') == j2.get('pack_hash')
+          and j3.get('pack_hash') and j3.get('pack_hash') != j1.get('pack_hash')
+          and (j3.get('node_spec') or {}).get('status') == 'stale')
+    check('T31 --pack 同态两次 hash 一致；改定义 hash 必变（契约 T4）', ok,
+          'rc={}/{}/{} hash={}/{}/{}'.format(rc1, rc2, rc3,
+                                             j1.get('pack_hash'), j2.get('pack_hash'), j3.get('pack_hash')))
+
+    # T32：无参数 resume 与 node-spec 存在与否逐字一致（契约 T5）
+    h1 = _spec_hash(NODE_SPEC)
+    _setup_node_spec(NODE_SPEC, _node_state('03/step-2-output', h1))
+    rc1, out1 = run(['resume', '--json'])
+    _setup_node_spec(NODE_SPEC, _node_state('', ''))
+    rc2, out2 = run(['resume', '--json'])
+    ok = rc1 == 0 and rc2 == 0 and out1 == out2
+    check('T32 无参数 resume 输出不因 node_spec 字段改变（契约 T5）', ok,
+          'rc={}/{} same={}'.format(rc1, rc2, out1 == out2))
+
+    # T33：R-control 控制面零写入（契约 T6a）
+    h1 = _spec_hash(NODE_SPEC)
+    _setup_node_spec(NODE_SPEC, _node_state('03/step-2-output', h1))
+    ga = TESTROOT / '.codebuddy' / REL / 'gate-audit.log'
+    ga.parent.mkdir(parents=True, exist_ok=True)
+    ga.write_text('audit\n', encoding='utf-8', newline='')
+    cs = canon_state(); ac = side_active(CANON_IDE)
+    m_state, m_active, m_ga = md5(cs), md5(ac), md5(ga)
+    rc, out = run(['resume', '--assert', '--json'])
+    try:
+        j = json.loads(out)
+    except Exception:
+        j = {}
+    wg = j.get('write_guard') or {}
+    ok = (rc == 0 and wg.get('scanned') is True and wg.get('scope') == 'control-plane'
+          and not (wg.get('violations') or [])
+          and md5(cs) == m_state and md5(ac) == m_active and md5(ga) == m_ga)
+    check('T33 --assert fast 前后 state/ACTIVE/gate-audit.log 哈希不变（契约 T6a）', ok,
+          'rc={} wg={} viol={}'.format(rc, wg.get('scope'), len(wg.get('violations') or [])))
+
+    # T34：{artifact} 缺省 ⇒ skipped（契约 T8）
+    spec_no_art = '\n'.join([ln for ln in NODE_SPEC.splitlines()
+                             if not ln.startswith('artifact:')]) + '\n'
+    h = _spec_hash(spec_no_art)
+    _setup_node_spec(spec_no_art, _node_state('03/step-2-output', h), write_docs=False)
+    rc, out = run(['resume', '--assert', '--json'])
+    try:
+        j = json.loads(out)
+    except Exception:
+        j = {}
+    items = {x.get('id'): x for x in ((j.get('next') or {}).get('exit_criteria') or [])}
+    it = items.get('ec-file') or {}
+    ok = rc == 0 and it.get('result') == 'skipped' and 'artifact' in (it.get('evidence') or '')
+    check('T34 artifact 缺省但断言引用 {artifact} ⇒ skipped（契约 T8）', ok,
+          'rc={} result={} ev={}'.format(rc, it.get('result'), it.get('evidence')))
+
+    # T35：定义变更 ⇒ stale + 新旧 hash（契约 T9）
+    h1 = _spec_hash(NODE_SPEC)
+    _setup_node_spec(NODE_SPEC, _node_state('03/step-2-output', h1))
+    spec2 = NODE_SPEC.replace('version: 1', 'version: 2')
+    h2 = _spec_hash(spec2)
+    (TESTROOT / 'node-spec' / '03' / 'step-2-output.yaml').write_text(
+        spec2, encoding='utf-8', newline='')
+    rc, out = run(['resume', '--assert', '--json'])
+    try:
+        j = json.loads(out)
+    except Exception:
+        j = {}
+    ns = (j.get('next') or {}).get('node_spec') or {}
+    ok = (rc == 0 and ns.get('status') == 'stale'
+          and ns.get('pinned_hash') == h1 and ns.get('current_hash') == h2 and h1 != h2)
+    check('T35 定义变更 ⇒ stale + pinned/current hash（契约 T9）', ok,
+          'rc={} status={} {}->{}'.format(rc, ns.get('status'), ns.get('pinned_hash'), ns.get('current_hash')))
+
+    # T36：slow not_run + --slow 拒绝 + 非白名单 skipped（契约 T7/T10）
+    h1 = _spec_hash(NODE_SPEC)
+    _setup_node_spec(NODE_SPEC, _node_state('03/step-2-output', h1))
+    rc, out = run(['resume', '--assert', '--json'])
+    try:
+        j = json.loads(out)
+    except Exception:
+        j = {}
+    items = {x.get('id'): x for x in ((j.get('next') or {}).get('exit_criteria') or [])}
+    slow = items.get('ec-slow') or {}; bad = items.get('ec-bad') or {}
+    rc2, out2 = run(['resume', '--assert', '--slow'])
+    ok = (rc == 0 and slow.get('result') == 'not_run' and 'slow' in (slow.get('evidence') or '')
+          and bad.get('result') == 'skipped' and '白名单' in (bad.get('evidence') or '')
+          and rc2 == 2 and '未启用' in out2)
+    check('T36 slow⇒not_run；--slow 拒绝；非白名单⇒skipped（契约 T7/T10）', ok,
+          'rc={}/{} slow={} bad={}'.format(rc, rc2, slow.get('result'), bad.get('result')))
+
+    # T37：ref 指向不存在文件 ⇒ missing（契约 T11）
+    setup(_node_state('03/step-2-output', 'deadbeef'))
+    rc, out = run(['resume', '--assert', '--json'])
+    try:
+        j = json.loads(out)
+    except Exception:
+        j = {}
+    ns = (j.get('next') or {}).get('node_spec') or {}
+    ok = rc == 0 and ns.get('status') == 'missing' and 'step-2-output.yaml' in (ns.get('error') or '')
+    check('T37 定义文件缺失 ⇒ missing + 路径（契约 T11）', ok,
+          'rc={} status={} err={}'.format(rc, ns.get('status'), ns.get('error')))
     fails = [r for r in RESULTS if not r[1]]
     say('')
     say('RESULT: {} passed / {} failed (of {})'.format(len(RESULTS) - len(fails), len(fails), len(RESULTS)))

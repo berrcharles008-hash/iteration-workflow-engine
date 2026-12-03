@@ -42,6 +42,12 @@
                                             重复 id 即拒绝；status 缺省 pending / mandatory 缺省 true）
   rotate-team [--reason "…"]                 所有 in_progress 步骤回落 pending（会话/模型切换后接手）
   resume [--json]                            ★只读：返回下一步行动（不建锁/不备份/不写 state 与 ACTIVE）
+  resume --assert [--ref <phase>/<step-id>] [--json]
+                                             ★只读 fast：按 node-spec 求值；不写 state；
+                                               unconfigured/stale/missing 与 skipped/not_run 分离
+  resume --pack [--ref <phase>/<step-id>] [--max-lines N] [--json]
+                                             ★只读：输出最小上下文包（pack hash 确定性）
+                                             M1 不启用 --slow（传入即显式报错）
   baseline-set [--phase NN]                  M1：记 artifact_baseline（阶段**开始**时调用；记当前阶段
                                             目录下全部 md 的 sha256 前 16 位）
   artifact-check [--phase NN] [--require-baseline] [--json]
@@ -98,6 +104,7 @@
 import io
 import os
 import re
+import shlex
 import sys
 import time
 import json
@@ -558,12 +565,13 @@ def parse_steps(lines):
     for j in range(s + 1, e):
         m = re.search(r'-\s+id:\s*"([^"]+)"', lines[j])
         if m:
-            cur = {'id': m.group(1), 'name': '', 'status': '', 'mandatory': ''}
+            cur = {'id': m.group(1), 'name': '', 'status': '', 'mandatory': '',
+                   'node_spec_ref': '', 'node_spec_hash': ''}
             out.append(cur)
             continue
         if cur is None:
             continue
-        m2 = re.match(r'\s+(name|status|mandatory):\s*"?([^"\n]*?)"?\s*$', lines[j])
+        m2 = re.match(r'\s+(name|status|mandatory|node_spec_ref|node_spec_hash):\s*"?([^"\n]*?)"?\s*$', lines[j])
         if m2:
             cur[m2.group(1)] = m2.group(2).strip()
     return out
@@ -632,6 +640,749 @@ def cmd_resume(spath, iid, as_json=False):
             say('  · %s %s %s' % (ev.get('at', ''), ev.get('event', ''), ev.get('detail', '')))
     say('（只读：未加锁 / 未备份 / 未写 state 与 ACTIVE）')
     return 0
+
+
+# ---------------- ★ M1 pilot（2026-12-02）：resume --assert / --pack（只读 fast）
+
+def _resolve_node_spec_dir():
+    """Test/drill override: honored only with STATE_APPLY_ROOT or GATE_TEST_SANDBOX=1."""
+    override = os.environ.get('STATE_APPLY_NODE_SPEC_DIR')
+    if override and (os.environ.get('STATE_APPLY_ROOT') or os.environ.get('GATE_TEST_SANDBOX') == '1'):
+        return pathlib.Path(override)
+    return SELF.parents[1] / 'engine' / 'flow' / 'node-spec'
+
+
+NODE_SPEC_DIR = _resolve_node_spec_dir()
+NODE_SPEC_RE = re.compile(r'^(0[1-7])/([A-Za-z0-9][A-Za-z0-9._-]*)$')
+FAST_CMD_SCRIPTS = (
+    'doc_lint.py', 'validate-state.py', 'validate-artifacts.py',
+    'check-03-page-tables.py', 'check-05-render-list.py', 'check-s1-anchors.py',
+)
+RESUME_FLAGS = ('--json', '--assert', '--pack', '--slow', '--max-lines', '--ref')
+
+
+def canonical_json(obj):
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+
+
+def node_spec_hash(spec):
+    return hashlib.sha256(canonical_json(spec).encode('utf-8')).hexdigest()[:8]
+
+
+def engine_root():
+    return SELF.parents[1]
+
+
+def _load_node_spec(ref):
+    m = NODE_SPEC_RE.match(ref or '')
+    if not m:
+        return None, '非法 node_spec_ref: %r（期望 <phase>/<step-id>）' % ref
+    p = NODE_SPEC_DIR / m.group(1) / (m.group(2) + '.yaml')
+    if not p.is_file():
+        return None, '定义文件不存在: ' + str(p)
+    try:
+        import yaml
+    except ImportError:
+        return None, 'PyYAML 不可用，无法解析: ' + str(p)
+    try:
+        spec = yaml.safe_load(read_text(p).lstrip('\ufeff')) or {}
+    except Exception as exc:
+        return None, '定义解析失败: %s (%s)' % (p, exc)
+    if not isinstance(spec, dict):
+        return None, '定义不是映射: ' + str(p)
+    if str(spec.get('step_id') or '') != m.group(2):
+        return None, 'step_id 与文件名不一致: %s != %s' % (spec.get('step_id'), m.group(2))
+    return spec, ''
+
+
+def _expand_path(value, spec, iid, phase):
+    s = str(value or '')
+    eng = str(engine_root()).replace('\\', '/')
+    s = s.replace('{iteration_id}', iid).replace('{phase}', phase).replace('{engine}', eng)
+    artifact = str(spec.get('artifact') or '')
+    artifact = artifact.replace('{iteration_id}', iid).replace('{phase}', phase).replace('{engine}', eng)
+    s = s.replace('{artifact}', artifact)
+    return s
+
+
+def _resolve_path(value):
+    p = pathlib.Path(value)
+    if not p.is_absolute():
+        p = ROOT / p
+    return p
+
+
+def _rel_for_hash(value):
+    p = pathlib.Path(value).resolve()
+    try:
+        return p.relative_to(ROOT.resolve()).as_posix()
+    except Exception:
+        pass
+    try:
+        return '{engine}/' + p.relative_to(engine_root().resolve()).as_posix()
+    except Exception:
+        return p.as_posix()
+
+
+def _uses_artifact(args):
+    return any('{artifact}' in str(v) for v in (args or {}).values())
+
+
+def _read_state_view(spath):
+    text = read_text(spath).replace('\r\n', '\n')
+    lines = text.split('\n')
+    status = get_scalar(text, 'iteration_status', '')
+    phase = get_scalar(text, 'current_phase', '')
+    pstat = get_scalar(text, 'phase_status', '')
+    steps = parse_steps(lines)
+    blockers = []
+    kind, _s, _e, items = list_span(lines, 'blockers')
+    if kind == 'block':
+        blockers = [x[2] for x in items if x[2]]
+    events = []
+    kind2, s2, e2, _ = list_span(lines, 'events')
+    if kind2 == 'block':
+        cur = None
+        for j in range(s2 + 1, e2):
+            m = re.search(r'-\s+at:\s*"([^"]+)"', lines[j])
+            if m:
+                cur = {'at': m.group(1)}
+                events.append(cur)
+                continue
+            if cur is not None:
+                m2 = re.match(r'\s+(event|detail):\s*"?(.*?)"?\s*$', lines[j])
+                if m2:
+                    cur[m2.group(1)] = m2.group(2)
+    return {'status': status, 'phase': phase, 'phase_status': pstat,
+            'steps': steps, 'blockers': blockers, 'events': events}
+
+
+def _select_step(view, explicit_ref):
+    steps = view['steps']
+    if explicit_ref:
+        rid = explicit_ref.split('/')[-1]
+        for x in steps:
+            if x.get('node_spec_ref') == explicit_ref or x.get('id') == rid:
+                return x
+        return {'id': rid, 'name': '', 'status': 'pending', 'mandatory': '',
+                'node_spec_ref': explicit_ref, 'node_spec_hash': ''}
+    if view.get('status') == 'completed':
+        return None
+    running = [x for x in steps if x.get('status') == 'in_progress']
+    must = [x for x in steps if x.get('status') == 'pending' and x.get('mandatory') == 'true']
+    opt = [x for x in steps if x.get('status') == 'pending' and x.get('mandatory') != 'true']
+    return (running or must or opt or [None])[0]
+
+
+def _node_view(ref, pinned_hash, explicit):
+    spec, why = _load_node_spec(ref)
+    if spec is None:
+        return {'ref': ref, 'hash': '', 'status': 'missing', 'version': None,
+                'definition_source': 'none', 'error': why}, None
+    cur = node_spec_hash(spec)
+    if pinned_hash and pinned_hash != cur:
+        status, source = 'stale', 'current'
+    elif pinned_hash:
+        status, source = 'configured', 'pinned'
+    elif explicit:
+        status, source = 'configured', 'current'
+    else:
+        status, source = 'stale', 'current'
+    out = {'ref': ref, 'hash': cur, 'status': status,
+           'version': spec.get('version'), 'definition_source': source}
+    if status == 'stale':
+        out['pinned_hash'] = pinned_hash or ''
+        out['current_hash'] = cur
+    if status == 'configured' and pinned_hash:
+        out['pinned_hash'] = pinned_hash
+    return out, spec
+
+
+def _heading_found(lines, needle):
+    needle = str(needle or '').strip()
+    if not needle:
+        return True
+    return any(ln.strip().startswith(needle) for ln in lines)
+
+
+def _check_file_exists(args, spec, iid, phase):
+    value = str((args or {}).get('path') or '')
+    if not value:
+        return None, 'skipped: path 缺省'
+    if '{artifact}' in value and not str(spec.get('artifact') or ''):
+        return None, 'skipped: {artifact} 缺省'
+    p = _resolve_path(_expand_path(value, spec, iid, phase))
+    if not p.is_file():
+        return False, '不存在: ' + str(p)
+    try:
+        size = p.stat().st_size
+    except OSError as exc:
+        return None, 'skipped: 不可读 (%s)' % exc
+    if size <= 0:
+        return False, '空文件: ' + str(p)
+    return True, 'size=%d' % size
+
+
+def _check_has_headings(args, spec, iid, phase):
+    value = str((args or {}).get('path') or '')
+    if not value:
+        return None, 'skipped: path 缺省'
+    if '{artifact}' in value and not str(spec.get('artifact') or ''):
+        return None, 'skipped: {artifact} 缺省'
+    p = _resolve_path(_expand_path(value, spec, iid, phase))
+    if not p.is_file():
+        return None, 'skipped: 文件不存在: ' + str(p)
+    try:
+        lines = read_text(p).splitlines()
+    except Exception as exc:
+        return None, 'skipped: 不可读 (%s)' % exc
+    headings = (args or {}).get('headings') or []
+    if isinstance(headings, str):
+        headings = [headings]
+    mode = str((args or {}).get('mode') or 'all').lower()
+    found = [h for h in headings if _heading_found(lines, h)]
+    missing = [h for h in headings if h not in found]
+    ok = bool(found) if mode == 'any' else not missing
+    ev = '命中 %d/%d' % (len(found), len(headings))
+    if missing:
+        ev += ' | 缺失: ' + ', '.join(str(x) for x in missing)
+    return ok, ev
+
+
+def _check_cmd_zero(args, spec, iid, phase):
+    cmd = str((args or {}).get('cmd') or '')
+    if not cmd:
+        return None, 'skipped: cmd 缺省'
+    expanded = _expand_path(cmd, spec, iid, phase)
+    try:
+        argv = shlex.split(expanded, posix=False)
+    except Exception as exc:
+        return None, 'skipped: 命令解析失败 (%s)' % exc
+    argv = [x.strip('"') for x in argv]
+    if not argv:
+        return None, 'skipped: 空命令'
+    if os.path.basename(argv[0]).lower() not in ('python', 'python.exe', 'python3', 'python3.exe'):
+        return None, 'skipped: 非白名单命令'
+    if len(argv) < 2:
+        return None, 'skipped: 白名单命令缺少脚本路径'
+    script = pathlib.Path(argv[1])
+    if not script.is_absolute():
+        script = _resolve_path(script)
+    try:
+        script.resolve().relative_to((engine_root() / 'scripts').resolve())
+    except Exception:
+        return None, 'skipped: 脚本不在 engine/scripts'
+    if script.name not in FAST_CMD_SCRIPTS:
+        return None, 'skipped: 非白名单命令'
+    try:
+        timeout = int((args or {}).get('timeout_s') or 60)
+    except Exception:
+        timeout = 60
+    env = dict(os.environ)
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    cmd_args = []
+    for a in argv[2:]:
+        if not a.startswith('-'):
+            cand = _resolve_path(a)
+            if cand.exists():
+                a = str(cand)
+        cmd_args.append(a)
+    try:
+        proc = subprocess.run([sys.executable, str(script)] + cmd_args, cwd=str(engine_root()),
+                              capture_output=True, text=True, encoding='utf-8',
+                              errors='replace', timeout=timeout, env=env)
+    except Exception as exc:
+        return False, '执行失败: %s' % exc
+    tail = (proc.stdout or '') + (proc.stderr or '')
+    tail = '\n'.join([x for x in tail.splitlines() if x.strip()][-5:])
+    return proc.returncode == 0, 'rc=%d | %s' % (proc.returncode, tail)
+
+
+def _check_yaml_field(args, spec, iid, phase):
+    value = str((args or {}).get('path') or '')
+    key = str((args or {}).get('key') or '')
+    if not value or not key:
+        return None, 'skipped: path/key 缺省'
+    p = _resolve_path(_expand_path(value, spec, iid, phase))
+    if not p.is_file():
+        return None, 'skipped: 文件不存在: ' + str(p)
+    try:
+        import yaml
+        data = yaml.safe_load(read_text(p).lstrip('\ufeff')) or {}
+    except Exception as exc:
+        return None, 'skipped: YAML 不可读 (%s)' % exc
+    cur = data
+    for part in key.split('.'):
+        if not isinstance(cur, dict) or part not in cur:
+            return False, '缺少字段: ' + key
+        cur = cur[part]
+    if 'equals' in (args or {}):
+        want = args.get('equals')
+        return str(cur) == str(want), '%s=%s (期望 %s)' % (key, cur, want)
+    return True, '%s=%s' % (key, cur)
+
+
+def _check_json_has(args, spec, iid, phase):
+    value = str((args or {}).get('path') or '')
+    pointer = str((args or {}).get('pointer') or '')
+    if not value or not pointer:
+        return None, 'skipped: path/pointer 缺省'
+    p = _resolve_path(_expand_path(value, spec, iid, phase))
+    if not p.is_file():
+        return None, 'skipped: 文件不存在: ' + str(p)
+    try:
+        data = json.loads(read_text(p).lstrip('\ufeff'))
+    except Exception as exc:
+        return None, 'skipped: JSON 不可读 (%s)' % exc
+    cur = data
+    parts = [x.replace('~1', '/').replace('~0', '~') for x in pointer.strip('/').split('/') if x]
+    for part in parts:
+        if isinstance(cur, list):
+            try:
+                cur = cur[int(part)]
+            except Exception:
+                return False, '指针不存在: ' + pointer
+        elif isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return False, '指针不存在: ' + pointer
+    return True, 'pointer ok'
+
+
+def _evaluate_criteria(spec, iid, phase, tiers):
+    artifact = _expand_path(spec.get('artifact'), spec, iid, phase) if spec.get('artifact') else ''
+    checks = {
+        'file_exists': _check_file_exists,
+        'has_headings': _check_has_headings,
+        'cmd_zero': _check_cmd_zero,
+        'yaml_field': _check_yaml_field,
+        'json_has': _check_json_has,
+    }
+    out = []
+    for c in (spec.get('exit_criteria') or []):
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get('id') or '')
+        desc = str(c.get('desc') or '')
+        check = str(c.get('check') or '')
+        tier = str(c.get('tier') or ('slow' if check == 'cmd_zero' else 'fast')).lower()
+        args = c.get('args') or {}
+        item = {'id': cid, 'desc': desc, 'check': check, 'tier': tier, 'blocking': False}
+        if tier not in tiers:
+            item['result'] = 'not_run'
+            item['evidence'] = '需 --slow（M1 未启用）' if tier == 'slow' else '本层未启用'
+            out.append(item)
+            continue
+        if _uses_artifact(args) and not artifact:
+            item['result'] = 'skipped'
+            item['evidence'] = 'skipped: {artifact} 缺省'
+            out.append(item)
+            continue
+        fn = checks.get(check)
+        if fn is None:
+            item['result'] = 'skipped'
+            item['evidence'] = 'skipped: 未知检查器 ' + check
+            out.append(item)
+            continue
+        ok, ev = fn(args, spec, iid, phase)
+        item['evidence'] = ev
+        if ok is None:
+            item['result'] = 'skipped'
+        else:
+            item['result'] = 'pass' if ok else 'fail'
+        out.append(item)
+    return out, artifact
+
+
+def _criteria_summary(items):
+    s = {'total': len(items), 'pass': 0, 'fail': 0, 'skipped': 0, 'not_run': 0}
+    for x in items:
+        r = x.get('result')
+        if r in s:
+            s[r] += 1
+    return s
+
+
+def _sha256_path(p):
+    h = hashlib.sha256()
+    with open(str(p), 'rb') as fh:
+        for chunk in iter(lambda: fh.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _control_plane_paths(rt_dir, iid):
+    paths = [rt_dir / (iid + '.state.yaml'), rt_dir / 'ACTIVE',
+             rt_dir / 'gate-audit.log', rt_dir / 'state-apply.log',
+             rt_dir / 'write-claims.jsonl']
+    snap_dir = rt_dir / 'snapshots'
+    if snap_dir.is_dir():
+        paths.extend(sorted(p for p in snap_dir.rglob('*') if p.is_file()))
+    paths.extend(sorted(rt_dir.glob('*.lock')))
+    return paths
+
+
+def _control_plane_snapshot(rt_dir, iid):
+    snap = {}
+    for p in _control_plane_paths(rt_dir, iid):
+        try:
+            snap[str(p)] = _sha256_path(p) if p.is_file() else 'dir'
+        except OSError as exc:
+            snap[str(p)] = 'ERR:%s' % exc
+    return snap
+
+
+def _control_plane_diff(before, after):
+    violations = []
+    for k in sorted(set(before) | set(after)):
+        if before.get(k) != after.get(k):
+            violations.append({'path': k,
+                               'change': 'added' if k not in before
+                               else 'removed' if k not in after else 'modified'})
+    return {'scanned': True, 'scope': 'control-plane', 'violations': violations}
+
+def _assert_payload(view, iid, ref=''):
+    explicit = bool(ref)
+    step = _select_step(view, ref)
+    base = {'iteration_id': iid, 'iteration_status': view['status'],
+            'current_phase': view['phase'], 'assert_scope': 'R-control',
+            'assert_tiers': ['fast'], 'blockers': view['blockers'],
+            'recent_events': view['events'][-3:]}
+    if step is None:
+        base['next'] = None
+        base['reason'] = ('迭代已结案：nothing-to-do' if view.get('status') == 'completed'
+                          else '无可执行步骤')
+        return base
+    target_ref = ref or str(step.get('node_spec_ref') or '')
+    if not target_ref:
+        node = {'ref': '', 'hash': '', 'status': 'unconfigured', 'version': None,
+                'definition_source': 'none'}
+        base['next'] = {'step_id': step.get('id', ''), 'name': step.get('name', ''),
+                        'mandatory': step.get('mandatory') == 'true',
+                        'node_spec': node,
+                        'criteria_summary': {'total': 0, 'pass': 0, 'fail': 0,
+                                             'skipped': 0, 'not_run': 0},
+                        'write_guard': {'violations': [], 'scanned': False},
+                        'exit_criteria': []}
+        return base
+    pinned = str(step.get('node_spec_hash') or '')
+    node, spec = _node_view(target_ref, pinned, explicit)
+    items = []
+    if spec is not None:
+        items, _artifact = _evaluate_criteria(spec, iid, target_ref.split('/', 1)[0], ['fast'])
+    base['next'] = {'step_id': step.get('id', ''),
+                    'name': step.get('name', ''),
+                    'mandatory': step.get('mandatory') == 'true',
+                    'node_spec': node,
+                    'criteria_summary': _criteria_summary(items),
+                    'write_guard': {'violations': [], 'scanned': False},
+                    'exit_criteria': items}
+    return base
+
+
+def _render_assert_human(out):
+    say('ITERATION  %s' % out.get('iteration_id', ''))
+    say('STATUS     %s   PHASE %s' % (out.get('iteration_status') or '?',
+                                      out.get('current_phase') or '?'))
+    say('SCOPE      R-control (fast)')
+    nxt = out.get('next')
+    if not nxt:
+        say('NEXT       -   %s' % out.get('reason', '无可执行步骤'))
+        return
+    must = '（必须）' if nxt.get('mandatory') else ''
+    say('NEXT       %s  %s%s' % (nxt.get('step_id', ''), nxt.get('name', ''), must))
+    ns = nxt.get('node_spec') or {}
+    status = ns.get('status', 'unconfigured')
+    if status == 'unconfigured':
+        say('           NODE_SPEC - · unconfigured（state 无 node_spec_ref）')
+        say('CRITERIA   未配置（不计入判据覆盖率）')
+    elif status == 'missing':
+        say('           NODE_SPEC %s · missing：%s' % (ns.get('ref', ''), ns.get('error', '')))
+        say('CRITERIA   未求值（定义缺失）')
+    else:
+        extra = ''
+        if status == 'stale':
+            extra = ' · pinned %s → current %s' % (ns.get('pinned_hash', ''),
+                                                   ns.get('current_hash', ''))
+        say('           NODE_SPEC %s v%s · %s · hash %s%s' % (
+            ns.get('ref', ''), ns.get('version', '?'), status, ns.get('hash', ''), extra))
+        cs = nxt.get('criteria_summary') or {}
+        say('CRITERIA   本 node %d 条 · 过 %d · 未过 %d · 跳过 %d · 未运行 %d' % (
+            cs.get('total', 0), cs.get('pass', 0), cs.get('fail', 0),
+            cs.get('skipped', 0), cs.get('not_run', 0)))
+        for c in nxt.get('exit_criteria') or []:
+            mark = {'pass': '✅', 'fail': '❌', 'skipped': '⚠', 'not_run': '·'}.get(c.get('result'), '?')
+            say('  %s %-12s %-16s %-5s %s' % (mark, c.get('id', ''), c.get('desc', ''),
+                                              c.get('tier', ''), c.get('evidence', '')))
+    guard = out.get('write_guard') or {}
+    viol = guard.get('violations') or []
+    if viol:
+        say('WRITE_GUARD 控制面变化 %d 项' % len(viol))
+        for v in viol:
+            say('            %s %s' % (v.get('change'), v.get('path')))
+    else:
+        say('WRITE_GUARD 控制面未变（%s）' % (guard.get('scope') or 'control-plane'))
+    say('BLOCKERS   %d' % len(out.get('blockers') or []))
+    evs = out.get('recent_events') or []
+    say('EVENTS     最近 %d 条%s' % (len(evs), '（略）' if evs else ''))
+
+
+def cmd_resume_assert(spath, iid, ref='', as_json=False):
+    view = _read_state_view(spath)
+    rt_dir = pathlib.Path(spath).parent
+    before = _control_plane_snapshot(rt_dir, iid)
+    out = _assert_payload(view, iid, ref)
+    after = _control_plane_snapshot(rt_dir, iid)
+    guard = _control_plane_diff(before, after)
+    out['write_guard'] = guard
+    if isinstance(out.get('next'), dict):
+        out['next']['write_guard'] = guard
+    if as_json:
+        payload = {'ok': True}
+        payload.update(out)
+        say(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        _render_assert_human(out)
+    return 0
+
+
+def _template_path(phase):
+    d = engine_root() / 'engine' / 'templates'
+    cands = sorted(d.glob('phase-%s-*.md' % phase))
+    if not cands:
+        return None
+    full = [p for p in cands if not p.name.endswith('-lite.md')]
+    return full[0] if full else cands[0]
+
+
+def _extract_segment(path, anchor, max_lines):
+    p = _resolve_path(path)
+    seg = {'path': str(p), 'anchor': anchor, 'start': None, 'end': None,
+           'rel': _rel_for_hash(p), 'lines': [], 'truncated': False, 'missing': False}
+    if not p.is_file():
+        seg['missing'] = True
+        seg['reason'] = '文件不存在'
+        return seg
+    try:
+        lines = read_text(p).splitlines()
+    except Exception as exc:
+        seg['missing'] = True
+        seg['reason'] = '不可读: %s' % exc
+        return seg
+    if anchor:
+        start = None
+        for i, ln in enumerate(lines):
+            if ln.lstrip().startswith('#') and str(anchor) in ln:
+                start = i
+                break
+        if start is None:
+            for i, ln in enumerate(lines):
+                if str(anchor) in ln:
+                    start = i
+                    break
+        if start is None:
+            seg['missing'] = True
+            seg['reason'] = '锚点未命中: %s' % anchor
+            return seg
+        level = len(lines[start]) - len(lines[start].lstrip('#'))
+        end = start + 1
+        while end < len(lines):
+            ln = lines[end]
+            if ln.startswith('#'):
+                lv = len(ln) - len(ln.lstrip('#'))
+                if lv <= level:
+                    break
+            end += 1
+    else:
+        start, end = 0, len(lines)
+    selected = lines[start:end]
+    if max_lines is not None and max_lines >= 0 and len(selected) > max_lines:
+        selected = selected[:max_lines]
+        seg['truncated'] = True
+    seg['start'] = start + 1 if lines else None
+    seg['end'] = start + len(selected) if selected else None
+    seg['lines'] = selected
+    return seg
+
+
+def _find_precedent(iid, artifact_rel):
+    base = ROOT / 'docs' / 'iterations'
+    if not base.is_dir():
+        return None
+    parts = pathlib.PurePosixPath(str(artifact_rel).replace('\\', '/')).parts
+    if 'iterations' not in parts:
+        return None
+    idx = parts.index('iterations')
+    if idx + 2 >= len(parts):
+        return None
+    suffix = pathlib.Path(*parts[idx + 2:])
+    for d in sorted([x for x in base.iterdir() if x.is_dir() and x.name != iid], reverse=True):
+        p = d / suffix
+        if p.is_file():
+            return p
+    return None
+
+
+def _pack_payload(view, iid, ref='', max_lines=500):
+    explicit = bool(ref)
+    step = _select_step(view, ref)
+    if step is None:
+        return {'ok': False, 'iteration_id': iid,
+                'reason': ('迭代已结案：nothing-to-do' if view.get('status') == 'completed'
+                           else '无可执行步骤')}
+    target_ref = ref or str(step.get('node_spec_ref') or '')
+    if not target_ref:
+        return {'ok': False, 'iteration_id': iid, 'step_id': step.get('id', ''),
+                'reason': 'state 无 node_spec_ref（unconfigured）'}
+    pinned = str(step.get('node_spec_hash') or '')
+    node, spec = _node_view(target_ref, pinned, explicit)
+    if spec is None:
+        return {'ok': False, 'iteration_id': iid, 'step_id': step.get('id', ''),
+                'node_spec': node, 'reason': 'node-spec 不可用: ' + str(node.get('error', ''))}
+    phase = target_ref.split('/', 1)[0]
+    artifact = _expand_path(spec.get('artifact'), spec, iid, phase) if spec.get('artifact') else ''
+    task = str(step.get('name') or spec.get('step_id') or '')
+    if artifact:
+        task += '（产物：%s）' % artifact
+    criteria = [str(c.get('id')) for c in (spec.get('exit_criteria') or []) if isinstance(c, dict)]
+    tpl = _template_path(phase)
+    inputs = []
+    for pi in (spec.get('pack_inputs') or []):
+        if not isinstance(pi, dict):
+            continue
+        path = _expand_path(pi.get('path'), spec, iid, phase)
+        seg = _extract_segment(path, pi.get('anchor'), pi.get('max_lines'))
+        seg['max_lines'] = pi.get('max_lines')
+        inputs.append(seg)
+    precedent = None
+    if artifact:
+        pp = _find_precedent(iid, artifact)
+        if pp is not None:
+            precedent = _extract_segment(str(pp), '结论摘要', 3)
+    template_text = []
+    template_exists = False
+    if tpl is not None and tpl.is_file():
+        try:
+            template_text = read_text(tpl).splitlines()
+            template_exists = True
+        except Exception:
+            template_text = []
+    allocated = 0
+
+    def take(lines, limit=None):
+        nonlocal allocated
+        remain = max(0, max_lines - allocated)
+        if limit is not None:
+            remain = min(remain, max(0, limit))
+        if remain <= 0 and lines:
+            return [], True
+        return lines[:remain], len(lines) > remain
+
+    t_task, trunc_task = take([task])
+    allocated += len(t_task)
+    t_crit, trunc_crit = take([' / '.join(criteria)])
+    allocated += len(t_crit)
+    t_tpl, trunc_tpl = take(template_text)
+    allocated += len(t_tpl)
+    input_out = []
+    for seg in inputs:
+        lines = seg.get('lines') or []
+        t, trunc = take(lines, seg.get('max_lines'))
+        allocated += len(t)
+        input_out.append({'path': seg.get('rel'), 'abs_path': seg.get('path'),
+                          'anchor': seg.get('anchor'),
+                          'start': seg.get('start'), 'end': seg.get('end'),
+                          'text': t, 'missing': seg.get('missing'),
+                          'reason': seg.get('reason', ''),
+                          'truncated': bool(seg.get('truncated') or trunc)})
+    prec_lines = (precedent.get('lines') if precedent else []) or []
+    t_prec, trunc_prec = take(prec_lines, 3)
+    allocated += len(t_prec)
+    segments = [
+        {'kind': 'node_spec', 'ref': node.get('ref'), 'hash': node.get('hash')},
+        {'kind': 'task', 'text': t_task},
+        {'kind': 'criteria', 'ids': criteria},
+        {'kind': 'template', 'path': _rel_for_hash(tpl) if tpl else '', 'text': t_tpl},
+        {'kind': 'input', 'items': [{'path': x.get('rel'), 'anchor': x.get('anchor'),
+                                     'text': x.get('text'), 'missing': x.get('missing'),
+                                     'truncated': x.get('truncated')} for x in input_out]},
+        {'kind': 'precedent', 'path': precedent.get('rel') if precedent else '',
+         'text': t_prec},
+        {'kind': 'budget', 'max_lines': max_lines},
+    ]
+    pack_hash = hashlib.sha256(canonical_json(segments).encode('utf-8')).hexdigest()[:8]
+    return {
+        'ok': True, 'iteration_id': iid, 'phase': phase,
+        'step_id': step.get('id', ''), 'step_name': step.get('name', ''),
+        'mandatory': step.get('mandatory') == 'true',
+        'node_spec': node, 'pack_hash': pack_hash, 'task': task,
+        'criteria': criteria,
+        'template': {'path': _rel_for_hash(tpl) if tpl else '',
+                     'abs_path': str(tpl) if tpl else '',
+                     'exists': template_exists},
+        'inputs': input_out,
+        'precedent': {'path': precedent.get('rel') if precedent else '',
+                      'abs_path': str(precedent.get('path')) if precedent else '',
+                      'text': t_prec, 'truncated': bool(trunc_prec)},
+        'deny': ['全文读取', '跨阶段预读（context-discipline）'],
+        'budget': {'allocated': allocated, 'max_lines': max_lines},
+        'segments': segments,
+    }
+
+
+def _render_pack_human(out):
+    if not out.get('ok'):
+        say('PACK -   %s' % out.get('reason', '不可用'))
+        return
+    ns = out.get('node_spec') or {}
+    must = '（必须）' if out.get('mandatory') else ''
+    say('PACK %s   %s   %s%s' % (out.get('pack_hash', ''), ns.get('ref', ''),
+                                 out.get('step_name', ''), must))
+    say('  TASK     %s' % out.get('task', ''))
+    for i, seg in enumerate(out.get('inputs') or []):
+        mark = '①' if i == 0 else ('②' if i == 1 else ('③' if i == 2 else '·'))
+        loc = '[missing]' if seg.get('missing') else '[L%s-%s]' % (seg.get('start'), seg.get('end'))
+        if seg.get('truncated'):
+            loc += ' [truncated]'
+        anchor = (' §' + seg['anchor']) if seg.get('anchor') else ''
+        say('  INPUT    %s %s%s %s' % (mark, seg.get('path', ''), anchor, loc))
+    tpl = out.get('template') or {}
+    say('  TEMPLATE %s%s' % (tpl.get('path', ''), '' if tpl.get('exists') else ' [missing]'))
+    say('  CRITERIA %s' % ' / '.join(out.get('criteria') or []))
+    prec = out.get('precedent') or {}
+    say('  PRECEDENT %s%s' % (prec.get('path') or '(无)',
+                              '' if not prec.get('truncated') else ' [truncated]'))
+    for ln in prec.get('text') or []:
+        say('            ' + ln)
+    say('  DENY     %s' % '、'.join(out.get('deny') or []))
+    b = out.get('budget') or {}
+    say('  BUDGET   已分配 %s / %s 行' % (b.get('allocated'), b.get('max_lines')))
+
+
+def cmd_resume_pack(spath, iid, ref='', max_lines=500, as_json=False):
+    view = _read_state_view(spath)
+    out = _pack_payload(view, iid, ref, max_lines)
+    if as_json:
+        say(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        _render_pack_human(out)
+    return 0
+
+
+def _validate_resume_args(args):
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if str(a).startswith('-'):
+            if a not in RESUME_FLAGS:
+                return '未知参数: ' + str(a)
+            if a in ('--max-lines', '--ref'):
+                if i + 1 >= len(args):
+                    return a + ' 缺少值'
+                i += 2
+                continue
+        i += 1
+    return ''
 
 
 # ---------------- ★ M1（2026-11-19）：artifact_baseline（prepare）+ artifact-check（finish 判据）
@@ -1323,7 +2074,34 @@ def main():
 
     # ★ M2：resume 是**只读**命令 —— 必须在 mkdir 锁之前返回，否则会留下 .lock 目录（改写文件系统）。
     if cmd == 'resume':
-        return cmd_resume(spath, iid, as_json=('--json' in args))
+        bad = _validate_resume_args(args)
+        if bad:
+            say('resume 拒绝：' + bad)
+            return 2
+        as_json = '--json' in args
+        if '--slow' in args:
+            say('resume --slow 未启用（M1 只做 fast）；已拒绝，未执行任何断言')
+            return 2
+        if '--assert' in args and '--pack' in args:
+            say('resume 拒绝：--assert 与 --pack 不能同时使用')
+            return 2
+        if '--max-lines' in args and '--pack' not in args:
+            say('resume 拒绝：--max-lines 仅用于 --pack')
+            return 2
+        if '--assert' in args:
+            return cmd_resume_assert(spath, iid, ref=opt(args, '--ref', ''), as_json=as_json)
+        if '--pack' in args:
+            try:
+                max_lines = int(opt(args, '--max-lines', '500'))
+            except Exception:
+                say('resume --pack 拒绝：--max-lines 必须是整数')
+                return 2
+            if max_lines < 1:
+                say('resume --pack 拒绝：--max-lines 必须 > 0')
+                return 2
+            return cmd_resume_pack(spath, iid, ref=opt(args, '--ref', ''),
+                                   max_lines=max_lines, as_json=as_json)
+        return cmd_resume(spath, iid, as_json=as_json)
 
     # ★ M1：artifact-check 同为只读（finish 判据）⇒ 同层提前返回
     if cmd == 'artifact-check':
