@@ -1,5 +1,5 @@
 milestone,status,evidence,updated_at,note
-M1,not started,design/engine-evolution-roadmap.md §5 M1,2026-12-03,"Pilot not started; backflow A1-A3 done (see M1-BACKFLOW)"
+M1,done,design/m1-evidence/m1-gonogo-2026-12-03.md,2026-12-03,"Pilot 3/3 PASS; questions 0/1/0 vs baseline 1; Go/No-Go = continue to M2a; backflow M1-BACKFLOW done"
 M1-BACKFLOW,done,design/m1-backflow-result-2026-12-03.md,2026-12-03,"A1 code + A2 node-spec + A3 tests; A6 OK; state 83/83; gate 127/127"
 M2a,done,runtime/metrics/m2a-result-2026-12-03.md,2026-12-03,"GO; 3/3 PASS; median 1039 ms; request/response/keylogs evidence; P/B/R/D/X classified"
 M2b,not started,engine-evolution-roadmap.md §5 M2b,2026-12-03,"Not initiated; separate initiation and estimate required"

@@ -42,7 +42,7 @@
 
 ## 4. 遗留
 
-- **M1 试点未启动**：M1 仍为 `not started`；本批只完成回流。
+- **M1 试点已于 2026-12-03 完成 3/3**（`2026-12-03-001/002/003`，Go/No-Go=继续评估 M2a）；本批只完成回流，不重跑试点。
 - `--slow` 未启用；T6b/T6c（项目根写保护）留给 `--slow` 启用时。
 - **#87**：`audit-engine.py` A6 只扫 `engine/*.md` 与 `scripts/*.py` 顶层，不递归；node-spec 与 `engine/flow/*` 不在比对面。
 - **#88**：`memory_quota.py --index-check` 的 `context-conventions.md` 缺 `## 一、项目记忆文件清单`，预存文档缺口。

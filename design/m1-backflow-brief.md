@@ -125,3 +125,4 @@ A1 代码移植（0.5–1 人日）→ A2 校验器 + node-spec（0.5）→ A3 �
 - 实例侧已有 03 判据（hash 18930f0e），以实例版为 SSOT 入库。
 - 为消除 A1 孤儿告警，engine/flow/phase-steps.md 增一行 alidate-node-spec.py 引用。
 - 引擎侧 state 回归 82/83：T20c 因引擎仓库本身是 git 仓库而失败；.codex 非 git 侧 83/83。
+- M1 试点已于 2026-12-03 完成 3/3（见 `design/m1-evidence/`）；本批只做回流，不重跑试点。

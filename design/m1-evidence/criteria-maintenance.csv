@@ -1,0 +1,4 @@
+iteration_id,node_id,maintain_minutes,change_type,note
+2026-12-03-001-字段映射配置后端,03/step-2-output,0,none,"M1 试点未修改 node-spec；沿用 v1（hash 18930f0e），只验证现有 2 条 fast 判据"
+2026-12-03-002-字段映射配置前端,03/step-2-output,0,none,"M1 pilot 2/3：未修改 node-spec；沿用 v1（hash 18930f0e），只验证 2 条 fast 判据"
+2026-12-03-003-字段映射配置回归,03/step-2-output,0,none,"M1 pilot 3/3：未修改 node-spec；沿用 v1（hash 18930f0e），只验证 2 条 fast 判据"
