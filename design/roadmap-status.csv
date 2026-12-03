@@ -1,0 +1,3 @@
+milestone,status,evidence,updated_at,note
+M2a,done,runtime/metrics/m2a-result-2026-12-03.md,2026-12-03,"GO; 3/3 PASS; median 1039 ms; request/response/keylogs evidence; P/B/R/D/X classified"
+M2b,not started,engine-evolution-roadmap.md §5 M2b,2026-12-03,"Not initiated; separate initiation and estimate required"
