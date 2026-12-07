@@ -948,6 +948,83 @@ function sessionHasToolUse(wsDir) {
 }
 
 // ══════════════════════════════════════════════════════════════
+// ★ FIX-41（2026-12-07）：心跳「工具产出」闸门
+//   背景：STEP3 把活动源改为 IDE 日志后，日志里的 [RENDERER-MEMORY] / [MsgCenter]
+//   等后台行每 30s 必然刷新 ⇒ STALL.activityAt() 恒为当前时间 ⇒ idle 恒 < idleMs
+//   ⇒ 心跳每 20 分钟无条件发出（12-03 实测 27 条 / 12-06 20 条，与「是否在推进任务」无关）。
+//   旧 history 目录自 2026-11-27 起停更（实测会话文件最新 mtime），sessionHasToolUse()
+//   也取不到当前会话 ⇒ 必须换到 IDE 真实 transcript：~/.codebuddy/projects/<slug>/*.jsonl
+//   （每行带 timestamp，type=function_call 即真实工具调用）。
+// ══════════════════════════════════════════════════════════════
+let _txDirCache = { key: '', dir: '' };
+function transcriptDir() {
+  try {
+    const base = path.join(os.homedir(), '.codebuddy', 'projects');
+    if (!base || !fs.existsSync(base)) return '';
+    const slug = String(PROJ_ROOT).replace(/[:\\/]+/g, '-').replace(/^-+|-+$/g, '');
+    if (_txDirCache.key === slug && _txDirCache.dir && fs.existsSync(_txDirCache.dir)) return _txDirCache.dir;
+    const exact = path.join(base, slug);
+    if (fs.existsSync(exact)) { _txDirCache = { key: slug, dir: exact }; return exact; }
+    // 兜底：slug 规则随 IDE 版本变化时，按项目 basename 前缀匹配，避免整条闸门静默失效
+    const bn = path.basename(PROJ_ROOT);
+    const hit = fs.readdirSync(base, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.indexOf(bn) >= 0)
+      .map((e) => path.join(base, e.name))[0];
+    if (hit) { _txDirCache = { key: slug, dir: hit }; return hit; }
+    return '';
+  } catch (e) { return ''; }
+}
+
+/** 读文件尾部 ≤maxBytes（大会话全量读会阻塞 event loop，与 STEP3 的教训一致） */
+function readFileTail(p, maxBytes) {
+  let fd;
+  try {
+    fd = fs.openSync(p, 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, maxBytes);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    return buf.toString('utf8');
+  } catch (e) { return ''; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }
+}
+
+/**
+ * 最近 windowMs 内该项目的 transcript 是否出现过 function_call。
+ * fail-open：目录不可读 / 有写入但读不到 ⇒ true（宁可多报一次，不误杀长任务）。
+ * 窗口内确实无写入、或读到了但无 function_call ⇒ false。
+ */
+function recentToolCall(windowMs) {
+  try {
+    const dir = transcriptDir();
+    if (!dir) return true;
+    const cutoff = Date.now() - windowMs;
+    const files = fs.readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && /\.jsonl$/i.test(e.name))
+      .map((e) => { const p = path.join(dir, e.name); let st; try { st = fs.statSync(p); } catch (err) { return null; } return { p, t: st.mtimeMs }; })
+      .filter(Boolean)
+      .sort((a, b) => b.t - a.t)
+      .slice(0, 3);                              // 只覆盖最近 3 个会话，足够代表「当前活跃」
+    if (!files.length) return true;
+    let anyFresh = false, anyRead = false;
+    for (const f of files) {
+      if (f.t < cutoff) continue;                // 文件整体早于窗口 ⇒ 不可能含窗口内调用
+      anyFresh = true;
+      const tail = readFileTail(f.p, 512 * 1024);
+      if (!tail) continue;
+      anyRead = true;
+      for (const ln of tail.split('\n')) {
+        if (ln.indexOf('function_call') < 0) continue;
+        let o; try { o = JSON.parse(ln); } catch (e) { continue; }
+        if (!o || String(o.type) !== 'function_call') continue;
+        if (Number(o.timestamp || 0) >= cutoff) return true;
+      }
+    }
+    if (!anyFresh) return false;                 // 窗口内根本没有写入 ⇒ 确定无工具产出
+    return anyRead ? false : true;               // 读到了 ⇒ 无产出；读不到 ⇒ fail-open
+  } catch (e) { return true; }
+}
+
+// ══════════════════════════════════════════════════════════════
 // ★ FIX-35（2026-09-19 · 方案 G · 档 2）：确认闸门「写类工具」条件
 //   背景（用户三轮报障）：FIX-17c① 的「会话一有写入就作废接管邀请」把
 //   「会话被用了」（闲聊/问密码/聊别的话题）误当成「任务被推进」⇒ 误报。
@@ -1159,13 +1236,20 @@ function watchLoop() {
       const hbMs = Number(NCFG().heartbeatMs || 0);
       const hbElapsed = Date.now() - WATCH.lastHeartbeatAt;
       if (hbMs > 0 && idle < WATCH.idleMs && hbElapsed >= hbMs) {
-        WATCH.lastHeartbeatAt = Date.now();
-        const hbText = buildHeartbeatText(hbElapsed);
-        enqueueMerge({
-          ref: newRef(), kind: 'progress', content: hbText, session: '',
-          what: String(hbText).replace(/\s+/g, ' ').slice(0, 120)
-        });
-        log('PUSH(QUEUE): heartbeat ' + Math.round(hbElapsed / 1000) + 's（会话持续活跃，非静置）');
+        WATCH.lastHeartbeatAt = Date.now();     // 先记节拍：不论发不发，下一次检查都排到 hbMs 之后
+        // ★ FIX-41：工具闸门 —— IDE 日志的后台行会把 idle 刷成 0，不能当作「在推进任务」的证据。
+        //   只认 transcript 里窗口内的真实 function_call；无产出则不打扰（与 idle 邀请 skipNoToolUse 同口径）。
+        const hbHasTool = recentToolCall(hbMs);
+        if (NCFG().skipNoToolUse !== false && !hbHasTool) {
+          log('PUSH SKIP: heartbeat 无工具产出（最近 ' + Math.round(hbMs / 60000) + 'min 无 function_call）');
+        } else {
+          const hbText = buildHeartbeatText(hbElapsed);
+          enqueueMerge({
+            ref: newRef(), kind: 'progress', content: hbText, session: '',
+            what: String(hbText).replace(/\s+/g, ' ').slice(0, 120)
+          });
+          log('PUSH(QUEUE): heartbeat ' + Math.round(hbElapsed / 1000) + 's（会话持续活跃，非静置）');
+        }
       }
       // ★ FIX-25：按「会话」各自判定静置并登记（旧逻辑只看全局最新会话 ⇒ 其它会话静置永不推送）
       for (const kv of WATCH.activity) {
