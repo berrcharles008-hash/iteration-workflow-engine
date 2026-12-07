@@ -939,11 +939,34 @@ function scanSessionTools(file) {
 
 function sessionHasToolUse(wsDir) {
   try {
+    if (!wsDir) return true;
+    // ★ FIX-43：log 源下 sess 是 transcript 会话 id（不是 history 目录）⇒ 走 transcript 判定
+    const tx = transcriptFileFor(wsDir);
+    if (tx) return transcriptHasToolUse(tx);
     const best = newestSessionFile(wsDir);
     if (!best) return true;
     const s = scanSessionTools(best);
     if (!s.sawKnown) return true;
     return s.calls.length > 0;
+  } catch (e) { return true; }
+}
+
+/** ★ FIX-43：transcript 文件里是否有 function_call（只读尾部 512KB，避免大会话全量读） */
+function transcriptHasToolUse(file) {
+  try {
+    const tail = readFileTail(file, 512 * 1024);
+    if (!tail) return true;
+    let sawKnown = false, calls = 0;
+    for (const ln of tail.split('\n')) {
+      if (ln.indexOf('"type"') < 0) continue;
+      let o; try { o = JSON.parse(ln); } catch (e) { continue; }
+      if (!o || !o.type) continue;
+      const t = String(o.type);
+      if (t === 'function_call') { sawKnown = true; calls++; }
+      else if (t === 'message' || t === 'reasoning' || t === 'function_call_result') sawKnown = true;
+    }
+    if (!sawKnown) return true;
+    return calls > 0;
   } catch (e) { return true; }
 }
 
@@ -972,6 +995,40 @@ function transcriptDir() {
       .map((e) => path.join(base, e.name))[0];
     if (hit) { _txDirCache = { key: slug, dir: hit }; return hit; }
     return '';
+  } catch (e) { return ''; }
+}
+
+/**
+ * ★ FIX-43（2026-12-07）：transcript 会话清单（按 mtime 降序）。
+ *   用途：log 源的活动时间与「会话单元」都改由这里提供 —— IDE 日志每 30s 写
+ *   [RENDERER-MEMORY]/[MsgCenter] 等后台行，不能代表 agent 活动；transcript 只有
+ *   用户消息 / 模型回复 / 工具调用才写，idle 才有意义。
+ */
+function transcriptSessions() {
+  try {
+    const dir = transcriptDir();
+    if (!dir) return [];
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && /\.jsonl$/i.test(e.name))
+      .map((e) => {
+        const p = path.join(dir, e.name);
+        let st; try { st = fs.statSync(p); } catch (err) { return null; }
+        return { id: e.name.replace(/\.jsonl$/i, ''), path: p, mtime: st.mtimeMs, size: st.size };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtime - a.mtime);
+  } catch (e) { return []; }
+}
+
+/** ★ FIX-43：把「会话标识」解析成 transcript 文件路径；已是文件则原样返回。取不到返回 ''。 */
+function transcriptFileFor(sess) {
+  if (!sess) return '';
+  try {
+    if (fs.existsSync(sess)) { const st = fs.statSync(sess); if (st.isFile()) return sess; }
+    const dir = transcriptDir();
+    if (!dir) return '';
+    const p = path.join(dir, String(sess).replace(/\.jsonl$/i, '') + '.jsonl');
+    return fs.existsSync(p) ? p : '';
   } catch (e) { return ''; }
 }
 
@@ -1054,6 +1111,9 @@ function sessionRecentWriteTool(sess, windowMs, afterMs) {
   try {
     if (!sess) return '';
     const cutoff = Math.max(Date.now() - (Number(windowMs) || 0), Number(afterMs) || 0);
+    // ★ FIX-43：log 源下 sess 是 transcript 会话 id ⇒ 从 jsonl 的 function_call 判定写类工具
+    const tx = transcriptFileFor(sess);
+    if (tx) return transcriptRecentWriteTool(tx, cutoff);
     const files = [];
     for (const d of [path.join(sess, 'messages'), sess]) {
       let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { continue; }
@@ -1075,6 +1135,22 @@ function sessionRecentWriteTool(sess, windowMs, afterMs) {
       while ((m = re.exec(s))) {
         if (isWriteTool(m[1])) return m[1];
       }
+    }
+    return '';
+  } catch (e) { return ''; }
+}
+
+/** ★ FIX-43：transcript 里 cutoff 之后的写类工具（只读尾部 512KB） */
+function transcriptRecentWriteTool(file, cutoff) {
+  try {
+    const tail = readFileTail(file, 512 * 1024);
+    if (!tail) return '';
+    for (const ln of tail.split('\n')) {
+      if (ln.indexOf('function_call') < 0) continue;
+      let o; try { o = JSON.parse(ln); } catch (e) { continue; }
+      if (!o || String(o.type) !== 'function_call') continue;
+      if (Number(o.timestamp || 0) < cutoff) continue;
+      if (isWriteTool(o.name)) return String(o.name);
     }
     return '';
   } catch (e) { return ''; }
@@ -1104,8 +1180,11 @@ function buildIdlePrompt(idleSec, sess, openIds) {
     }
   } catch (e) { /* 判不了就按容器级处理 */ }
   const L = ['会话静置 ' + idleSec + 's（' + ts() + '）'];
-  const meta = readConversationMeta(wsDir, convId);
+  // ★ FIX-43：log 源下 wsDir 就是 transcript 会话 id ⇒ 直接按会话展示（history 已停更，读不到 meta）
+  const txFile = transcriptFileFor(wsDir);
+  const meta = txFile ? null : readConversationMeta(wsDir, convId);
   if (meta) L.push('最近会话：' + (meta.name || '(未命名)') + ' [' + meta.id.slice(0, 8) + ']');
+  else if (txFile) L.push('会话：' + path.basename(txFile, '.jsonl').slice(0, 8));
   // ★ FIX-36：该值实为**会话** id（FIX-26 已把指纹下沉到 convId）⇒ 标签纠正 + 容器级兜底显式标注
   else if (wsDir) L.push('会话标识：' + path.basename(wsDir).slice(0, 8) + (convId ? '' : '（容器级；未能定位具体会话）'));
   L.push('工作区：' + path.basename(PROJ_ROOT));
@@ -1184,8 +1263,14 @@ function watchLoop() {
       WATCH.source = src;
       let nw;
       if (src === 'log') {
-        const at = (STALL && typeof STALL.activityAt === 'function') ? Number(STALL.activityAt() || 0) : 0;
-        nw = { max: at, per: new Map([['', at]]) };
+        // ★ FIX-43（2026-12-07）：活动源换成 IDE 真实 transcript（~/.codebuddy/projects/<slug>/*.jsonl）。
+        //   原因：IDE 日志里 [RENDERER-MEMORY]/[MsgCenter] 等后台行每 30s 必写 ⇒ 旧实现
+        //   activityAt() 恒为当前时间 ⇒ idle 恒 0 ⇒ idle 邀请永不触发（STEP3 遗留）。
+        //   transcript 只在用户消息 / 模型回复 / 工具调用时写入，才是「会话真的在动」。
+        const tx = transcriptSessions();
+        const at = tx.length ? Math.min(tx[0].mtime, Date.now()) : 0;
+        nw = at ? { max: at, per: new Map([[tx[0].id, at]]) } : { max: 0, per: new Map() };
+        if (at) WATCH.lastSession = tx[0].id;
       } else {
         if (!WATCH.dirs.length) {
           WATCH.dirs = discoverHistoryDirs();
