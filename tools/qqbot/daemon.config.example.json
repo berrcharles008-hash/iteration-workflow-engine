@@ -11,6 +11,7 @@
     "iterationDetail": "commands.iterationDetail 为**只读**口令「查看迭代」（默认 true）：回执含迭代 ID/阶段/卡点/全量待办/接管状态；不登记 #N、不受静默影响",
     "modelList": "commands.modelList 为**只读**口令「模型列表」（默认 true）：清单单一来源 = CLI `--help`（cacheSec 为 TTL 秒）；解析失败回落 headless.fallbackModels，再不可用 ⇒ 明确拒绝（不静默报空）",
     "fallbackModels": "headless.fallbackModels 为「继续迭代」模型校验的**兜底清单**（可选）：CLI --help 解析失败时用它，并在回执里标注「内置兜底清单」；留空 = 解析失败即拒绝登记并提示省略模型名",
+    "activitySource": "watcher.activitySource = auto|log|history。auto/log 一律以 IDE 真实 transcript（~/.codebuddy/projects/<slug>/*.jsonl）为会话活动源——只有用户消息 / 模型回复 / 工具调用才写入、才计入 idle。★ 不要改回「按 IDE 日志判活动」：日志里 [RENDERER-MEMORY]（每 60s）、[MsgCenter]（每 27s）、[Router]/[webview]/[AcpFileTreeAdapter] 等后台行持续写入，会让 idle 恒为 0、静置邀请永不触发（2026-12 实测）。history 为旧 history 目录回退路径（该目录 2026-11-27 起已停更，仅应急）。",
     "watchdog": "notify.liveness.restart = 看门狗自愈参数（端口探活 + 有限自动拉起）。enabled=false 关闭自动拉起；进程在而端口死的「半死态」只告警、不自动杀（杀进程只能人工 --force）；判活一律看 GET /health，不看进程是否存在"
   },
   "openId": "",
