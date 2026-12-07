@@ -375,7 +375,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 |:--|:--|:--|
 | `runtime/metrics/interventions.csv` | `intervention_id` · `iteration_id` · `phase` · `step_id` · `origin` · `blocking` · `type` · `requested_at` · `resolved_at` · `human_minutes` · `resolution` · `channel` | `origin ∈ {requested, unrequested}`；`blocking ∈ {true, false}`；`human_minutes` 必填，未知写 `unknown` |
 | `runtime/metrics/activity.jsonl` | `ts` · `iteration_id` · `phase` · `step_id` · `kind` · `command_id` · `last_progress_at` · `detail` | `kind ∈ {command_start, command_end, progress, heartbeat}`；driver 每 60 秒 heartbeat |
-| `runtime/metrics/verifications.csv` | `run_id` · `case_id` · `iteration_id` · `tier` · `started_at` · `finished_at` · `result` · `slow_cmd` · `evidence_ref` | `tier ∈ {fast, slow}`；`case_id` 为 M2a 真实 API 用例标识 |
+| `runtime/metrics/m2a-evidence/<ts>-runN/last-summary.json` | `run_id` · `case_id` · `iteration_id` · `tier` · `started_at` · `finished_at` · `result` · `slow_cmd` · `evidence_ref` | `tier ∈ {fast, slow}`；`case_id` 为 M2a 真实 API 用例标识；**目录证据，不建 CSV** |
 | `runtime/metrics/iterations-extra.csv` | `iteration_id` · `first_action_at` · `human_questions_to_first_action` · `segment_run_count` | M1 **append-only**，避免被 `refresh-metrics.mjs` 重建覆盖；M2 再合并进 `iterations.csv` 投影 |
 | `runtime/metrics/segment-runs.csv` | `segment_run_id` · `iteration_id` · `segment_id` · `attempt` · `started_at` · `finished_at` · `result` · `terminal_reason` · `human_repair` · `engine_patch` · `rollback` · `reset_count` | 支撑 M2b「连续 3 次」计数；任一修复/回滚即断连 |
 | `runtime/metrics/pilot-baseline.csv` | `iteration_id` · `node_id` · `mode` · `human_questions_to_first_action` · `context_rework_minutes` · `state_handling_minutes` · `acceptance_miss_count` | `mode ∈ {baseline, pilot}`；M1 试点对比的唯一数据源 |
@@ -398,7 +398,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 |:--|:--|
 | `interventions.csv` | `state-apply.py intervention-request`（追加）/ `intervention-resolve`（按 id 回填） |
 | `activity.jsonl` | M2 driver 心跳写入；M1 手工录入 |
-| `verifications.csv` | `state-apply.py verify-record`（M2） |
+| `m2a-evidence/`（不建表） | `scripts/api-verify.ps1 -Repeat N` 自动落盘 `<ts>-runN/` + `last-summary.json` |
 | `segment-runs.csv` | `state-apply.py segment-complete` |
 | `iterations-extra.csv` | M1 手工 append；M2 由 `refresh-metrics.mjs` 合并 |
 
@@ -520,7 +520,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | R6 职责表 | 职责表纳入 §9 裁决；新增「独立 judge（自动软断言）」角色 | §3.4；本节 |
 | R7 写根登记 | 白名单脚本逐条登记；删除通配符授权；补 `argv` 精确约束；T6b/T6c 引用同一写根表 | 契约 §3 |
 | R8 写入链路 | `append-steps` 写 ref/hash；`step-complete` / `step-skip` 必须 `--ref`；定义重名后缀规则；新增 T12 重名测试 | 契约 §2 / §6 / §7 |
-| R9 指标载体 | 已补 `interventions.csv` / `segment-runs.csv` / `verifications.csv` 唯一写入命令；`iterations-extra.csv` 为 M1 追加表 | §6.1 |
+| R9 指标载体 | 已补 `interventions.csv` / `segment-runs.csv` 唯一写入命令；`verifications.csv` **不建表**，M2a 证据走 `m2a-evidence/` 目录；`iterations-extra.csv` 为 M1 追加表 | §6.1 |
 | R10 口径统一 | 修正 PACK 示例为完整路径；统一 `runtime/metrics/` 根；行数统一为 ≈1,040；`phase-steps.md` 引用改 `<phase>/<step-id>` | 契约 §5；§6.1；phase-steps.md |
 | 额外发现 | 修正 01 产物路径、统一 `runtime/metrics/` 路径、`check-*.py` 改显式脚本名、`iterations.csv` 沿用 `windowStart/windowEnd` | 契约 §2 / §3；§6.1 |
 

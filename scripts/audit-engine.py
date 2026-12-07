@@ -1027,6 +1027,14 @@ def _a10d():
     docs = [os.path.join(SKILL_ROOT, 'engine', 'governance', 'capability-map.md'),
             os.path.join(SKILL_ROOT, 'README.md'),
             os.path.join(SKILL_ROOT, 'CONTRIBUTING.md')]
+    # 部署面产物：源码仓库不存在、项目实例才生成 ⇒ 不作为源码仓库的缺失证据
+    project_side_rel = frozenset({
+        'project/lessons-learned.md',
+        'project/code-review-rules.md',
+        'runtime/TOOLING-TODO.md',
+    })
+    # 安装器产物根：由 install.ps1 / install.sh 在目标项目生成，源码仓库本就没有
+    project_side_prefixes = ('.codex/', '.claude/', '.cursor/')
     tok_re = re.compile(r'`([A-Za-z0-9_./-]+\.(?:md|py|mjs|json|yaml|yml|ps1|sh))`')
     link_re = re.compile(r'\]\(([^)#?\s]+)\)')
     bases = _a12_bases()
@@ -1046,6 +1054,13 @@ def _a10d():
             for target, is_link in cands:
                 if target.startswith(('http', '#', '{{', '{IDE}')):
                     continue
+                if '/' not in target and '\\' not in target:
+                    # 正文裸文件名不是"落点"（落点须写可解析路径）
+                    A10_STAT['d_bare'] = A10_STAT.get('d_bare', 0) + 1
+                    continue
+                if target in project_side_rel or target.startswith(project_side_prefixes):
+                    A10_STAT['d_deploy'] = A10_STAT.get('d_deploy', 0) + 1
+                    continue
                 A10_STAT['d_total'] += 1
                 paths = [os.path.join(SKILL_ROOT, target), os.path.join(ddir, target)]
                 paths += [os.path.join(b, target) for b in bases]
@@ -1056,7 +1071,8 @@ def _a10d():
                            '相对链接' if is_link else '落点'))
     A10_STAT['d_missing'] = missing
     if missing == 0 and A10_STAT['d_total'] > 0:
-        ok('A10-d', '落点/相对链接 %d 个全部存在' % A10_STAT['d_total'])
+        ok('A10-d', '落点/相对链接 %d 个全部存在（bare=%d deploy=%d 已豁免）'
+           % (A10_STAT['d_total'], A10_STAT.get('d_bare', 0), A10_STAT.get('d_deploy', 0)))
 
 
 # ── A10-f：文档内实现符号耦合（批次 5 · 2026-10-25 上线 · G18）──────────────

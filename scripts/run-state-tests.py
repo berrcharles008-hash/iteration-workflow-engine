@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""state-apply 回归测试（PERF-1 · T1~T37 · ★ FIX-49 v2.4 更新）
+"""state-apply 回归测试（PERF-1 · T1~T47 · ★ FIX-49 v2.4 更新）
 
 用法（从项目根执行）:
   python {IDE}/skills/iteration-workflow/scripts/run-state-tests.py
@@ -46,9 +46,20 @@
   T27 set-block 块键整块写入（幂等 / 标量、嵌套对象、黑名单拒绝）
   T28 缺块自愈 + defect-add --status 白名单（2026-11-24）
   T29 Codex 宿主：GATE_HOST_IDE / 别名 / .codex 自身位置 / sync 自动发现
+  T38 连续 10 次 step-complete（无 sleep）：10/10 rc=0 / version+10 / 无 .lock
+  T39 owner PID 已死：一次调用回收并 rc=0（不依赖 60s TTL）
+  T40 owner PID 存活：rc=2，输出 pid/host
+  T41 owner.json 损坏：不 crash，按 TTL 兜底；未过期 rc=2
+  T42 segment-complete 首次：event + CSV 各一条，rc=0
+  T43 segment-complete 重复：rc=0，零新增，version 不变
+  T44 intervention-request：CSV 行含 scheduled_gate=true，event 一条
+  T45 intervention-resolve：同一行回填 resolved_at / human_minutes / resolution
+  T46 activity-record：JSONL 追加；state/ACTIVE 哈希不变；无 .lock
+  T47 CSV 目录不可写：state 不污染，rc=1，无半条事件
 
 退出码: 0 = 全部通过；1 = 存在失败。
 """
+import csv
 import hashlib
 import json
 import os
@@ -56,6 +67,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import socket
 import sys
 import time
 
@@ -335,8 +347,18 @@ def version_of(p):
     return -1
 
 
+def validate_rc():
+    """独立跑 validate-state.py（T38 验收：连续写后 rc=0）。"""
+    vp = SCRIPTS / 'validate-state.py'
+    if not vp.exists():
+        return -1
+    p = subprocess.run([sys.executable, str(vp), str(canon_state())],
+                       capture_output=True, cwd=str(PROJECT))
+    return p.returncode
+
+
 def main():
-    say('=== state-apply 回归测试（T1~T37 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
+    say('=== state-apply 回归测试（T1~T47 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
     if not APPLY.exists():
         say('找不到 state-apply.py')
         return 1
@@ -1116,6 +1138,36 @@ pack_inputs:
     check('T32 无参数 resume 输出不因 node_spec 字段改变（契约 T5）', ok,
           'rc={}/{} same={}'.format(rc1, rc2, out1 == out2))
 
+    # T48：紧预算（--max-lines 10）输入段不被模板饿死（G-3）
+    h1 = _spec_hash(NODE_SPEC)
+    _setup_node_spec(NODE_SPEC, _node_state('03/step-2-output', h1))
+    rc, out = run(['resume', '--pack', '--max-lines', '10', '--json'])
+    try:
+        j = json.loads(out)
+    except Exception:
+        j = {}
+    ins = j.get('inputs') or []
+    ok = (rc == 0 and j.get('ok') and ins
+          and all('starved' in x for x in ins)
+          and any((x.get('text') or []) for x in ins)
+          and (j.get('budget') or {}).get('allocated') <= 10)
+    check('T48 紧预算输入段不被模板饿死（starved 显式）', ok,
+          'rc={} inputs={} texts={} alloc={}'.format(
+              rc, len(ins), [len(x.get('text') or []) for x in ins],
+              (j.get('budget') or {}).get('allocated')))
+
+    # T49：默认预算输入段有内容且 starved=False
+    rc, out = run(['resume', '--pack', '--json'])
+    try:
+        j = json.loads(out)
+    except Exception:
+        j = {}
+    ins = j.get('inputs') or []
+    ok = (rc == 0 and ins and all((x.get('text') or []) for x in ins)
+          and not any(x.get('starved') for x in ins))
+    check('T49 默认预算输入段有内容（starved=False）', ok,
+          'rc={} texts={}'.format(rc, [len(x.get('text') or []) for x in ins]))
+
     # T33：R-control 控制面零写入（契约 T6a）
     h1 = _spec_hash(NODE_SPEC)
     _setup_node_spec(NODE_SPEC, _node_state('03/step-2-output', h1))
@@ -1198,6 +1250,228 @@ pack_inputs:
     ok = rc == 0 and ns.get('status') == 'missing' and 'step-2-output.yaml' in (ns.get('error') or '')
     check('T37 定义文件缺失 ⇒ missing + 路径（契约 T11）', ok,
           'rc={} status={} err={}'.format(rc, ns.get('status'), ns.get('error')))
+
+    # T38：连续 10 次 step-complete，不 sleep；10/10 rc=0，version+10，无 .lock
+    steps = [('step-{:02d}'.format(i), 'pending') for i in range(1, 11)]
+    setup(seed_state(steps=steps))
+    cs = canon_state()
+    v0 = version_of(cs)
+    rcs = [run(['step-complete', '--id', sid])[0] for sid, _ in steps]
+    v1 = version_of(cs)
+    lock = TESTROOT / ('.' + CANON_IDE) / REL / (IID + '.lock')
+    vrc = validate_rc()
+    ok = (rcs == [0] * 10 and (v1 - v0) == 10 and not lock.exists() and vrc == 0)
+    check('T38 连续 10 次 step-complete 无 sleep（10/10 rc=0 / version+10 / 无锁）', ok,
+          'rcs={} v={}->{} lock={} validate={}'.format(rcs, v0, v1, lock.exists(), vrc))
+
+    # T39：owner PID 已死 → 一次调用即回收并 rc=0（不依赖 60s TTL）
+    setup()
+    cs = canon_state()
+    dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+    dead_pid = dead.pid
+    dead.wait(timeout=30)
+    lock = TESTROOT / ('.' + CANON_IDE) / REL / (IID + '.lock')
+    lock.mkdir(parents=True, exist_ok=True)
+    (lock / 'owner.json').write_text(json.dumps({
+        'pid': dead_pid,
+        'host': socket.gethostname(),
+        'acquired_at': '2026-12-06T19:00:00+08:00',
+        'command': 't39-dead-pid',
+    }), encoding='utf-8')
+    rc, out = run(['summary', '--text', 'T39'])
+    ok = rc == 0 and version_of(cs) == 2 and not lock.exists()
+    check('T39 死 PID 锁一次调用回收（rc=0 / version=2 / 无锁）', ok,
+          'rc={} v={} lock={}'.format(rc, version_of(cs), lock.exists()))
+
+    # T40：owner PID 存活（当前测试进程）→ rc=2，输出 pid/host
+    setup()
+    lock = TESTROOT / ('.' + CANON_IDE) / REL / (IID + '.lock')
+    lock.mkdir(parents=True, exist_ok=True)
+    host = socket.gethostname()
+    (lock / 'owner.json').write_text(json.dumps({
+        'pid': os.getpid(),
+        'host': host,
+        'acquired_at': '2026-12-06T19:00:00+08:00',
+        'command': 't40-live-pid',
+    }), encoding='utf-8')
+    rc, out = run(['summary', '--text', 'T40'])
+    ok = rc == 2 and str(os.getpid()) in out and host in out
+    check('T40 活 PID 锁拒绝（rc=2 / 输出 pid+host）', ok,
+          'rc={} pid_in={} host_in={}'.format(rc, str(os.getpid()) in out, host in out))
+    shutil.rmtree(lock, ignore_errors=True)
+
+    # T41：owner.json 损坏 → 不 crash，按 TTL 兜底；未过期 rc=2
+    setup()
+    cs = canon_state()
+    lock = TESTROOT / ('.' + CANON_IDE) / REL / (IID + '.lock')
+    lock.mkdir(parents=True, exist_ok=True)
+    (lock / 'owner.json').write_text('{not valid json', encoding='utf-8')
+    rc1, out1 = run(['summary', '--text', 'T41a'])
+    old = time.time() - 90
+    os.utime(lock, (old, old))
+    rc2, out2 = run(['summary', '--text', 'T41b'])
+    ok = (rc1 == 2 and '锁定' in out1 and rc2 == 0
+          and version_of(cs) == 2 and not lock.exists())
+    check('T41 owner.json 损坏按 TTL 兜底（未过期 rc=2 / 过期 rc=0）', ok,
+          'rc={}/{} v={} lock={}'.format(rc1, rc2, version_of(cs), lock.exists()))
+
+    # T42：segment-complete 首次 → event + segment-runs.csv 各一条，rc=0
+    setup()
+    cs = canon_state()
+    metrics = TESTROOT / ('.' + CANON_IDE) / REL / 'metrics'
+    seg_csv = metrics / 'segment-runs.csv'
+    pj = TESTROOT / '_p03_segment.json'
+    pj.write_text(json.dumps({
+        'segment_run_id': 'SEG-001',
+        'segment_id': '04-05',
+        'attempt': 1,
+        'started_at': '2026-12-06T19:00',
+        'finished_at': '2026-12-06T19:30',
+        'result': 'pass',
+        'terminal_reason': 'scheduled_gate',
+        'human_repair': False,
+        'engine_patch': False,
+        'rollback': False,
+        'reset_count': 0,
+    }), encoding='utf-8')
+    rc, out = run(['segment-complete', '--file', str(pj)])
+    seg_rows = []
+    if seg_csv.exists():
+        with open(seg_csv, encoding='utf-8', newline='') as f:
+            seg_rows = list(csv.DictReader(f))
+    ok = (rc == 0 and len(seg_rows) == 1
+          and seg_rows[0]['segment_run_id'] == 'SEG-001'
+          and seg_rows[0]['result'] == 'pass'
+          and read(cs).count('event: "segment_complete"') == 1
+          and version_of(cs) == 2)
+    check('T42 segment-complete 首次（event+CSV 各一条 / rc=0）', ok,
+          'rc={} rows={} events={} v={}'.format(
+              rc, len(seg_rows), read(cs).count('event: "segment_complete"'), version_of(cs)))
+
+    # T43：segment-complete 重复 → ALREADY COMPLETE，零写入，version 不变
+    v0, s0, c0 = version_of(cs), md5(cs), md5(seg_csv)
+    rc, out = run(['segment-complete', '--file', str(pj)])
+    if seg_csv.exists():
+        with open(seg_csv, encoding='utf-8', newline='') as f:
+            seg_rows2 = list(csv.DictReader(f))
+    else:
+        seg_rows2 = []
+    ok = (rc == 0 and 'ALREADY COMPLETE' in out and version_of(cs) == v0
+          and md5(cs) == s0 and md5(seg_csv) == c0 and len(seg_rows2) == 1)
+    check('T43 segment-complete 重复（rc=0 / 零新增 / version 不变）', ok,
+          'rc={} v={} rows={} state_same={} csv_same={}'.format(
+              rc, version_of(cs), len(seg_rows2), md5(cs) == s0, md5(seg_csv) == c0))
+
+    # T44：intervention-request → scheduled_gate=true，event 一条
+    setup()
+    cs = canon_state()
+    metrics = TESTROOT / ('.' + CANON_IDE) / REL / 'metrics'
+    int_csv = metrics / 'interventions.csv'
+    pj = TESTROOT / '_p03_intervention.json'
+    pj.write_text(json.dumps({
+        'intervention_id': 'INT-001',
+        'phase': '04',
+        'step_id': 'step-1-6-user-confirm',
+        'origin': 'gate0',
+        'blocking': True,
+        'type': 'approval',
+        'requested_at': '2026-12-06T19:05',
+        'channel': 'ide',
+        'scheduled_gate': True,
+    }), encoding='utf-8')
+    rc, out = run(['intervention-request', '--file', str(pj)])
+    int_rows = []
+    if int_csv.exists():
+        with open(int_csv, encoding='utf-8', newline='') as f:
+            int_rows = list(csv.DictReader(f))
+    ok = (rc == 0 and len(int_rows) == 1
+          and int_rows[0]['intervention_id'] == 'INT-001'
+          and int_rows[0]['scheduled_gate'] == 'true'
+          and int_rows[0]['blocking'] == 'true'
+          and read(cs).count('event: "intervention_requested"') == 1)
+    check('T44 intervention-request（scheduled_gate=true / event 一条）', ok,
+          'rc={} rows={} gate={} events={}'.format(
+              rc, len(int_rows), int_rows[0]['scheduled_gate'] if int_rows else '',
+              read(cs).count('event: "intervention_requested"')))
+
+    # T45：intervention-resolve → 同一行回填 resolved_at / human_minutes / resolution
+    pj = TESTROOT / '_p03_resolve.json'
+    pj.write_text(json.dumps({
+        'intervention_id': 'INT-001',
+        'resolved_at': '2026-12-06T19:20',
+        'human_minutes': 12,
+        'resolution': 'approved',
+    }), encoding='utf-8')
+    rc, out = run(['intervention-resolve', '--file', str(pj)])
+    int_rows2 = []
+    if int_csv.exists():
+        with open(int_csv, encoding='utf-8', newline='') as f:
+            int_rows2 = list(csv.DictReader(f))
+    ok = (rc == 0 and len(int_rows2) == 1
+          and int_rows2[0]['intervention_id'] == 'INT-001'
+          and int_rows2[0]['resolved_at'] == '2026-12-06T19:20'
+          and int_rows2[0]['human_minutes'] == '12'
+          and int_rows2[0]['resolution'] == 'approved'
+          and read(cs).count('event: "intervention_resolved"') == 1)
+    check('T45 intervention-resolve（同一行回填三字段）', ok,
+          'rc={} rows={} resolved={} minutes={} resolution={}'.format(
+              rc, len(int_rows2), int_rows2[0]['resolved_at'] if int_rows2 else '',
+              int_rows2[0]['human_minutes'] if int_rows2 else '',
+              int_rows2[0]['resolution'] if int_rows2 else ''))
+
+    # T46：activity-record → JSONL 追加；state/ACTIVE 哈希不变；无 .lock
+    setup()
+    cs = canon_state()
+    ac = side_active(CANON_IDE)
+    h_state, h_active, v0 = md5(cs), md5(ac), version_of(cs)
+    lock = TESTROOT / ('.' + CANON_IDE) / REL / (IID + '.lock')
+    metrics = TESTROOT / ('.' + CANON_IDE) / REL / 'metrics'
+    act_jsonl = metrics / 'activity.jsonl'
+    pj = TESTROOT / '_p03_activity.json'
+    pj.write_text(json.dumps({
+        'phase': '04',
+        'step_id': 'step-3-team-code',
+        'kind': 'heartbeat',
+        'command_id': 'CMD-1',
+        'last_progress_at': '2026-12-06T19:40',
+        'detail': 'fixture heartbeat',
+    }), encoding='utf-8')
+    rc1, _ = run(['activity-record', '--file', str(pj)])
+    rc2, _ = run(['activity-record', '--file', str(pj)])
+    act_lines = [ln for ln in read(act_jsonl).splitlines() if ln.strip()] if act_jsonl.exists() else []
+    rec = json.loads(act_lines[0]) if act_lines else {}
+    ok = (rc1 == 0 and rc2 == 0 and len(act_lines) == 2
+          and rec.get('iteration_id') == IID and rec.get('kind') == 'heartbeat'
+          and rec.get('phase') == '04' and rec.get('command_id') == 'CMD-1'
+          and md5(cs) == h_state and md5(ac) == h_active
+          and version_of(cs) == v0 and not lock.exists())
+    check('T46 activity-record（JSONL 追加 / state+ACTIVE 不变 / 无锁）', ok,
+          'rc={}/{} lines={} state_same={} active_same={} lock={}'.format(
+              rc1, rc2, len(act_lines), md5(cs) == h_state, md5(ac) == h_active, lock.exists()))
+
+    # T47：CSV 目录不可写 → state 不污染，rc=1，无半条事件
+    setup()
+    cs = canon_state()
+    h0, v0 = md5(cs), version_of(cs)
+    metrics = TESTROOT / ('.' + CANON_IDE) / REL / 'metrics'
+    metrics.write_text('blocked', encoding='utf-8')
+    pj = TESTROOT / '_p03_segment_blocked.json'
+    pj.write_text(json.dumps({
+        'segment_run_id': 'SEG-BLOCKED',
+        'segment_id': '04-05',
+        'result': 'pass',
+    }), encoding='utf-8')
+    rc, out = run(['segment-complete', '--file', str(pj)])
+    ok = (rc == 1 and md5(cs) == h0 and version_of(cs) == v0
+          and 'event: "segment_complete"' not in read(cs)
+          and not (metrics / 'segment-runs.csv').exists())
+    check('T47 CSV 目录不可写（rc=1 / state 不污染 / 无半条事件）', ok,
+          'rc={} state_same={} v={} event={}'.format(
+              rc, md5(cs) == h0, version_of(cs), 'event: "segment_complete"' in read(cs)))
+
+    # 清理夹具：不残留 .lock / owner.json / 临时目录
+    shutil.rmtree(TESTROOT, ignore_errors=True)
+
     fails = [r for r in RESULTS if not r[1]]
     say('')
     say('RESULT: {} passed / {} failed (of {})'.format(len(RESULTS) - len(fails), len(fails), len(RESULTS)))

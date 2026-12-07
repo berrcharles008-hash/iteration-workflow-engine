@@ -60,6 +60,13 @@
                                            --require-frozen 且漂移 ⇒ rc=1
   freeze-restore [--dry-run]                ★只读：列出待还原文件，**不执行还原**；缺参 ⇒ rc=2
   set-block --file <json>                   块键整块写入（#29 唯一通道；详见 §4.2 契约）
+  segment-complete --file <json>            P0.3：追加 segment_complete 事件 + metrics/segment-runs.csv
+                                            （按 segment_run_id 幂等；重复输出 ALREADY COMPLETE）
+  intervention-request --file <json>        P0.3：追加 intervention_requested 事件 + interventions.csv
+                                            （按 intervention_id 幂等；scheduled_gate 缺省 false）
+  intervention-resolve --file <json>        P0.3：回填 interventions.csv 的 resolved_at /
+                                            human_minutes / resolution + intervention_resolved 事件
+  activity-record --file <json>             P0.3：只追加 metrics/activity.jsonl（不建锁/不写 state/ACTIVE）
 
 ★ F1（2026-11-20）engine_baseline：引擎冻结快照（engine/、scripts/ 全量 + 3 个单文件根位 sha256
   前 16 位 + source.commit）。「一次性锚 + 四分类」= 07「八、引擎变更清单」唯一数据源。记 commit
@@ -101,6 +108,7 @@
 
 不覆盖（仍走人工/文件工具）: reopen 10 步协议、归档重命名、多 Story 全量重置、stories[] 深层。
 """
+import csv
 import io
 import os
 import re
@@ -111,6 +119,7 @@ import json
 import hashlib
 import subprocess
 import shutil
+import socket
 import runpy
 import datetime
 import pathlib
@@ -535,6 +544,9 @@ EVENT_OF = {
     'phase-finish': 'phase_finished',
     'self-heal': 'self_heal',
     'set-block': 'block_set',
+    'segment-complete': 'segment_complete',
+    'intervention-request': 'intervention_requested',
+    'intervention-resolve': 'intervention_resolved',
 }
 
 
@@ -553,6 +565,127 @@ def append_event(lines, etype, detail, stamp, ver_to):
         lines.append('events:')
         lines.extend(ev)
     return True
+
+
+# ---------------- ★ P0.3（2026-12-06）：segment / interventions / activity
+SEGMENT_RUN_COLUMNS = ('segment_run_id', 'iteration_id', 'segment_id', 'attempt',
+                       'started_at', 'finished_at', 'result', 'terminal_reason',
+                       'human_repair', 'engine_patch', 'rollback', 'reset_count')
+INTERVENTION_COLUMNS = ('intervention_id', 'iteration_id', 'phase', 'step_id', 'origin',
+                        'blocking', 'type', 'requested_at', 'resolved_at', 'human_minutes',
+                        'resolution', 'channel', 'scheduled_gate')
+ACTIVITY_FIELDS = ('ts', 'iteration_id', 'phase', 'step_id', 'kind', 'command_id',
+                   'last_progress_at', 'detail')
+
+
+def metrics_dir(canon):
+    """P0.3 度量落点：`$RUNTIME_DIR/metrics/`（隔离根演练时自然落 TESTROOT）。"""
+    return runtime_dir(canon) / 'metrics'
+
+
+def _csv_bool(v, default=False):
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() in ('1', 'true', 'yes', 'y')
+
+
+def _csv_cell(v):
+    if v is None:
+        return ''
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    return str(v)
+
+
+def _read_csv_rows(path, columns):
+    """读既有 CSV；不存在 → ([], False)。列头不一致 → ValueError（拒绝静默改写）。"""
+    if not path.exists():
+        return [], False
+    with open(path, 'r', encoding='utf-8', newline='') as f:
+        reader = csv.DictReader(f)
+        header = [h.strip() for h in (reader.fieldnames or [])]
+        if header != list(columns):
+            raise ValueError('列不匹配: {} != {}'.format(header, list(columns)))
+        return [{c: (r.get(c) or '') for c in columns} for r in reader], True
+
+
+def _csv_bytes(columns, rows):
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(columns), lineterminator='\n')
+    w.writeheader()
+    for r in rows:
+        w.writerow({c: _csv_cell(r.get(c)) for c in columns})
+    return buf.getvalue().encode('utf-8')
+
+
+def _atomic_write_bytes(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp-{}'.format(os.getpid()))
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(data)
+        os.replace(str(tmp), str(path))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+
+
+def _stage_file(path, data):
+    """记录文件原始内容，便于 state 校验失败时与 state/ACTIVE 一并回滚。"""
+    orig = path.read_bytes() if path.is_file() else None
+    return {'path': path, 'data': data, 'orig': orig}
+
+
+def _restore_staged(ops):
+    for op in reversed(ops):
+        p, orig = op['path'], op['orig']
+        try:
+            if orig is None:
+                if p.exists():
+                    p.unlink()
+            else:
+                _atomic_write_bytes(p, orig)
+        except Exception:
+            pass
+
+
+def _load_json_payload(args):
+    """统一读取 `--file <json>`；返回 (dict, err)。"""
+    pf = opt(args, '--file', '')
+    if not pf:
+        return None, '需要 --file <json>'
+    p = pathlib.Path(pf)
+    if not p.exists():
+        return None, '--file 不存在: ' + str(p)
+    try:
+        data = json.loads(read_text(p).lstrip('\ufeff'))
+    except Exception as exc:  # noqa: BLE001
+        return None, 'JSON 解析失败: ' + repr(exc)
+    if not isinstance(data, dict):
+        return None, 'JSON 顶层必须是对象'
+    return data, ''
+
+
+def _event_blocks(text):
+    """按 `  - at:` 切 events[] 块（只读；用于跨 state/CSV 的幂等兜底）。"""
+    parts = re.split(r'\n(?=  - at:)', text)
+    return [p for p in parts if p.startswith('  - at:')]
+
+
+def _has_event(text, etype, needle=''):
+    for blk in _event_blocks(text):
+        if 'event: "{}"'.format(etype) not in blk:
+            continue
+        if not needle:
+            return True
+        if re.search(r'(?<![0-9A-Za-z_])' + re.escape(str(needle)) + r'(?![0-9A-Za-z_])', blk):
+            return True
+    return False
 
 
 def parse_steps(lines):
@@ -1278,24 +1411,39 @@ def _pack_payload(view, iid, ref='', max_lines=500):
             return [], True
         return lines[:remain], len(lines) > remain
 
+    prec_lines = (precedent.get('lines') if precedent else []) or []
+    prec_reserve = min(3, len(prec_lines))
+    avail = max(0, max_lines - 2 - prec_reserve)
+    input_want = 0
+    for seg in inputs:
+        n = len(seg.get('lines') or [])
+        cap = seg.get('max_lines')
+        input_want += n if cap is None else min(n, cap)
+    tpl_want = len(template_text)
+    tight = (input_want + tpl_want) > avail
+    tpl_budget = max(0, avail - input_want) if tight else None
+
     t_task, trunc_task = take([task])
     allocated += len(t_task)
     t_crit, trunc_crit = take([' / '.join(criteria)])
     allocated += len(t_crit)
-    t_tpl, trunc_tpl = take(template_text)
+    t_tpl, trunc_tpl = take(template_text, tpl_budget)
     allocated += len(t_tpl)
     input_out = []
     for seg in inputs:
         lines = seg.get('lines') or []
         t, trunc = take(lines, seg.get('max_lines'))
         allocated += len(t)
+        starved = bool(lines) and not t
+        reason = seg.get('reason', '')
+        if starved and not reason:
+            reason = '预算不足(max_lines=%d)' % max_lines
         input_out.append({'path': seg.get('rel'), 'abs_path': seg.get('path'),
                           'anchor': seg.get('anchor'),
                           'start': seg.get('start'), 'end': seg.get('end'),
                           'text': t, 'missing': seg.get('missing'),
-                          'reason': seg.get('reason', ''),
+                          'reason': reason, 'starved': starved,
                           'truncated': bool(seg.get('truncated') or trunc)})
-    prec_lines = (precedent.get('lines') if precedent else []) or []
     t_prec, trunc_prec = take(prec_lines, 3)
     allocated += len(t_prec)
     segments = [
@@ -1612,11 +1760,11 @@ def scan_frozen_surface(canon):
 def git_out(repo, *args):
     """只读 git；失败 → ''。"""
     try:
-        r = subprocess.run(['git', '-C', str(repo)] + list(args), stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, timeout=20)
+        r = subprocess.run(['git', '-C', str(repo)] + list(args), capture_output=True,
+                           text=True, encoding='utf-8', errors='replace', timeout=20)
     except Exception:
         return ''
-    return r.stdout.decode('utf-8', 'replace').strip() if r.returncode == 0 else ''
+    return (r.stdout or '').strip() if r.returncode == 0 else ''
 
 
 def resolve_engine_repo(explicit, canon=None):
@@ -1772,6 +1920,7 @@ def repo_blob_shas(repo, commit, paths):
     if not repo or not commit or not paths:
         return None, 'repo unreachable / commit=null'
     try:
+        # 二进制批处理：blob 内容必须保留原始字节；路径入参显式 UTF-8。
         r = subprocess.run(['git', '-C', str(repo), 'cat-file', '--batch'],
                            input=''.join('%s:%s\n' % (commit, p) for p in paths).encode('utf-8'),
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
@@ -2043,6 +2192,193 @@ def opt(args, name, default=None):
     return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
 
 
+def _lock_owner(lock):
+    """读取 .lock/owner.json；缺失/损坏 → None（调用方按 TTL 兜底）。"""
+    try:
+        raw = (lock / 'owner.json').read_text(encoding='utf-8', errors='replace')
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _pid_alive(pid):
+    """PID 是否仍存在；无法判定时按“存活”保守处理（避免误删活锁）。"""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if os.name == 'nt':
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.GetExitCodeProcess.restype = wintypes.BOOL
+            k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                err = ctypes.get_last_error()
+                # ERROR_INVALID_PARAMETER / ERROR_NOT_FOUND ⇒ 不存在；其余（如拒绝访问）按存活
+                return err not in (87, 1168)
+            try:
+                code = wintypes.DWORD()
+                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return True
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _lock_holder_text(owner):
+    if not owner:
+        return 'pid=? host=? acquired_at=? command=?（owner.json 缺失或损坏）'
+    return 'pid={} host={} acquired_at={} command={}'.format(
+        owner.get('pid', '?'), owner.get('host', '?'),
+        owner.get('acquired_at', '?'), owner.get('command', '?'))
+
+
+def _lock_path_ok(lock, runtime_root, iid):
+    """删除前校验：只允许 <runtime_root>/<iid>.lock，且不是重解析点。"""
+    try:
+        lock_abs = os.path.normcase(os.path.abspath(str(lock)))
+        root_abs = os.path.normcase(os.path.abspath(str(runtime_root)))
+        expected = os.path.normcase(os.path.abspath(str(pathlib.Path(runtime_root) / (iid + '.lock'))))
+        if lock_abs != expected:
+            return False
+        if os.path.commonpath([lock_abs, root_abs]) != root_abs:
+            return False
+        if not lock.is_dir() or lock.is_symlink():
+            return False
+        if os.name == 'nt':
+            attrs = getattr(lock.stat(), 'st_file_attributes', 0)
+            if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _acquire_lock(lock, runtime_root, iid):
+    """获取 state 写锁；成功 0，占用/失败 2。仅删除本 iteration 的 .lock 目录。"""
+    owner = {
+        'pid': os.getpid(),
+        'host': socket.gethostname(),
+        'acquired_at': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
+        'command': ' '.join(sys.argv),
+    }
+
+    def _write_owner():
+        try:
+            (lock / 'owner.json').write_text(
+                json.dumps(owner, ensure_ascii=False), encoding='utf-8')
+        except Exception as exc:  # noqa: BLE001
+            say('[WARN] 写锁 owner.json 失败：{}（锁仍有效，按 TTL 回收）'.format(exc))
+
+    def _try_mkdir():
+        try:
+            lock.mkdir()
+            return 'ok'
+        except FileExistsError:
+            return 'exists'
+        except Exception as exc:  # noqa: BLE001
+            return 'error:' + repr(exc)
+
+    first = _try_mkdir()
+    if first == 'ok':
+        _write_owner()
+        return 0
+    if first != 'exists':
+        say('🛑 无法创建 state 锁：{}'.format(first))
+        say('  lock: {}'.format(lock))
+        return 2
+
+    existing = _lock_owner(lock)
+    try:
+        age = time.time() - lock.stat().st_mtime
+    except Exception:
+        age = None
+
+    reclaim, why = False, ''
+    if existing is not None:
+        ehost = str(existing.get('host') or '').strip().lower()
+        epid = existing.get('pid')
+        same_host = ehost == socket.gethostname().strip().lower()
+        if same_host and isinstance(epid, int) and not isinstance(epid, bool):
+            if epid <= 0 or not _pid_alive(epid):
+                reclaim, why = True, 'dead-pid'
+    if not reclaim and age is not None and age > 60:
+        reclaim, why = True, 'ttl'
+    if reclaim:
+        if not _lock_path_ok(lock, runtime_root, iid):
+            say('🛑 state.yaml 被锁定（{}；锁路径校验失败，拒绝回收）'.format(
+                _lock_holder_text(existing)))
+            say('  lock: {}'.format(lock))
+            return 2
+        shutil.rmtree(lock, ignore_errors=True)
+        if lock.exists():
+            say('🛑 state.yaml 被锁定（{}；回收失败）'.format(_lock_holder_text(existing)))
+            say('  lock: {}'.format(lock))
+            return 2
+        second = _try_mkdir()
+        if second == 'ok':
+            _write_owner()
+            return 0
+        say('🛑 state.yaml 被锁定（回收原因={}；重试一次仍失败：{}）'.format(
+            why, _lock_holder_text(_lock_owner(lock))))
+        say('  lock: {}'.format(lock))
+        return 2
+
+    say('🛑 state.yaml 被锁定（{}，{}s < 60s TTL）'.format(
+        _lock_holder_text(existing), int(age) if age is not None else 0))
+    say('  lock: {}'.format(lock))
+    return 2
+
+
+def cmd_activity_record(canon, iid, spath, args):
+    """只追加 `metrics/activity.jsonl`：不建锁、不写 state/ACTIVE/events[]、不 bump version。"""
+    data, err = _load_json_payload(args)
+    if err:
+        say('activity-record 拒绝：' + err)
+        return 2
+    kind = str(data.get('kind') or '').strip()
+    if not kind:
+        say('activity-record 拒绝：payload 缺 kind')
+        return 2
+    text = read_text(spath).replace('\r\n', '\n')
+    rec = {
+        'ts': str(data.get('ts') or datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')),
+        'iteration_id': str(data.get('iteration_id') or iid),
+        'phase': str(data.get('phase') or get_scalar(text, 'current_phase', '') or ''),
+        'step_id': str(data.get('step_id') or ''),
+        'kind': kind,
+        'command_id': str(data.get('command_id') or ''),
+        'last_progress_at': str(data.get('last_progress_at') or ''),
+        'detail': str(data.get('detail') or ''),
+    }
+    path = metrics_dir(canon) / 'activity.jsonl'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'a', encoding='utf-8', newline='\n') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception as exc:  # noqa: BLE001
+        say('activity-record 失败：' + repr(exc))
+        return 1
+    say('✅ activity-record 已追加：{}'.format(path))
+    return 0
+
+
 def main():
     argv = sys.argv[1:]
     if not argv or argv[0] in ('-h', '--help'):
@@ -2117,22 +2453,16 @@ def main():
     if cmd == 'freeze-restore':
         return cmd_freeze_restore(spath, iid, dry_run=('--dry-run' in args))
 
+    # ★ P0.3：activity-record 只 append metrics/activity.jsonl —— 同 resume/artifact-check 在锁前返回
+    if cmd == 'activity-record':
+        return cmd_activity_record(canon, iid, spath, args)
+
     force = os.environ.get('STATE_FORCE_WRITE') == '1'
     lock = rt(canon) / (iid + '.lock')
     if not force:
-        try:
-            lock.mkdir()
-        except FileExistsError:
-            try:
-                age = time.time() - lock.stat().st_mtime
-            except Exception:
-                age = 0
-            if age > 60:
-                shutil.rmtree(lock, ignore_errors=True)
-                lock.mkdir()
-            else:
-                say('🛑 state.yaml 被锁定（{}，{}s < 60s TTL）—— 若为残留锁请手动删除'.format(lock, int(age)))
-                return 2
+        rc = _acquire_lock(lock, rt(canon), iid)
+        if rc != 0:
+            return rc
     try:
         raw = read_text(spath)
         crlf = '\r\n' in raw
@@ -2142,6 +2472,7 @@ def main():
         ver = int(get_scalar(new, 'version', '0') or 0)
         cur_sum = get_scalar(new, 'last_session_summary', '') or ''
         changed = []
+        csv_ops = []
         lines = new.split('\n')
 
         # ---------------- 命令分发
@@ -2560,6 +2891,121 @@ def main():
             new = '\n'.join(lines)
             say('set-block: ' + _k + ' 已写入（替换/新增）')
 
+        elif cmd == 'segment-complete':
+            data, err = _load_json_payload(args)
+            if err:
+                say('segment-complete 拒绝：' + err)
+                return 2
+            srid = str(data.get('segment_run_id') or '').strip()
+            segid = str(data.get('segment_id') or '').strip()
+            result = str(data.get('result') or '').strip()
+            if not srid or not segid or not result:
+                say('segment-complete 拒绝：segment_run_id / segment_id / result 必填')
+                return 2
+            path = metrics_dir(canon) / 'segment-runs.csv'
+            try:
+                rows, _ = _read_csv_rows(path, SEGMENT_RUN_COLUMNS)
+            except Exception as exc:  # noqa: BLE001
+                say('segment-complete 拒绝：segment-runs.csv 读取失败（{}）'.format(exc))
+                return 2
+            if any(r['segment_run_id'] == srid for r in rows) or _has_event(orig, 'segment_complete', srid):
+                say('ALREADY COMPLETE: {}（零写入）'.format(srid))
+                return 0
+            rows.append({
+                'segment_run_id': srid,
+                'iteration_id': str(data.get('iteration_id') or iid),
+                'segment_id': segid,
+                'attempt': data.get('attempt', 1),
+                'started_at': str(data.get('started_at') or ''),
+                'finished_at': str(data.get('finished_at') or stamp),
+                'result': result,
+                'terminal_reason': str(data.get('terminal_reason') or ''),
+                'human_repair': _csv_bool(data.get('human_repair'), False),
+                'engine_patch': _csv_bool(data.get('engine_patch'), False),
+                'rollback': _csv_bool(data.get('rollback'), False),
+                'reset_count': data.get('reset_count', 0),
+            })
+            csv_ops.append(_stage_file(path, _csv_bytes(SEGMENT_RUN_COLUMNS, rows)))
+            changed.append('segment_complete {} segment={} result={}'.format(srid, segid, result))
+
+        elif cmd == 'intervention-request':
+            data, err = _load_json_payload(args)
+            if err:
+                say('intervention-request 拒绝：' + err)
+                return 2
+            rid = str(data.get('intervention_id') or '').strip()
+            if not rid:
+                say('intervention-request 拒绝：intervention_id 必填')
+                return 2
+            path = metrics_dir(canon) / 'interventions.csv'
+            try:
+                rows, _ = _read_csv_rows(path, INTERVENTION_COLUMNS)
+            except Exception as exc:  # noqa: BLE001
+                say('intervention-request 拒绝：interventions.csv 读取失败（{}）'.format(exc))
+                return 2
+            if any(r['intervention_id'] == rid for r in rows) or _has_event(orig, 'intervention_requested', rid):
+                say('ALREADY REQUESTED: {}（零写入）'.format(rid))
+                return 0
+            gate = _csv_bool(data.get('scheduled_gate'), False)
+            rows.append({
+                'intervention_id': rid,
+                'iteration_id': str(data.get('iteration_id') or iid),
+                'phase': str(data.get('phase') or get_scalar(new, 'current_phase', '') or ''),
+                'step_id': str(data.get('step_id') or ''),
+                'origin': str(data.get('origin') or ''),
+                'blocking': _csv_bool(data.get('blocking'), False),
+                'type': str(data.get('type') or ''),
+                'requested_at': str(data.get('requested_at') or stamp),
+                'resolved_at': str(data.get('resolved_at') or ''),
+                'human_minutes': data.get('human_minutes', ''),
+                'resolution': str(data.get('resolution') or ''),
+                'channel': str(data.get('channel') or ''),
+                'scheduled_gate': gate,
+            })
+            csv_ops.append(_stage_file(path, _csv_bytes(INTERVENTION_COLUMNS, rows)))
+            changed.append('intervention_requested {} scheduled_gate={} blocking={} type={}'.format(
+                rid, 'true' if gate else 'false', 'true' if rows[-1]['blocking'] else 'false',
+                rows[-1]['type']))
+
+        elif cmd == 'intervention-resolve':
+            data, err = _load_json_payload(args)
+            if err:
+                say('intervention-resolve 拒绝：' + err)
+                return 2
+            rid = str(data.get('intervention_id') or '').strip()
+            if not rid:
+                say('intervention-resolve 拒绝：intervention_id 必填')
+                return 2
+            path = metrics_dir(canon) / 'interventions.csv'
+            try:
+                rows, _ = _read_csv_rows(path, INTERVENTION_COLUMNS)
+            except Exception as exc:  # noqa: BLE001
+                say('intervention-resolve 拒绝：interventions.csv 读取失败（{}）'.format(exc))
+                return 2
+            hit = next((r for r in rows if r['intervention_id'] == rid), None)
+            if hit is None:
+                say('intervention-resolve 未找到 intervention_id: ' + rid)
+                return 2
+            resolved_at = str(data.get('resolved_at') or stamp)
+            minutes = data.get('human_minutes', '')
+            resolution = str(data.get('resolution') or '')
+            if hit.get('resolved_at'):
+                same = (str(hit.get('resolved_at')) == resolved_at
+                        and str(hit.get('human_minutes') or '') == str(minutes or '')
+                        and str(hit.get('resolution') or '') == resolution)
+                if same:
+                    say('无需变更（幂等：{} 已解决）'.format(rid))
+                    return 0
+                say('intervention-resolve 拒绝：{} 已解决（{}），不可覆盖'.format(
+                    rid, hit.get('resolved_at')))
+                return 2
+            hit['resolved_at'] = resolved_at
+            hit['human_minutes'] = minutes
+            hit['resolution'] = resolution
+            csv_ops.append(_stage_file(path, _csv_bytes(INTERVENTION_COLUMNS, rows)))
+            changed.append('intervention_resolved {} human_minutes={} resolution={}'.format(
+                rid, minutes, resolution))
+
         else:
             say('未知命令: ' + cmd + '（-h 查看用法）')
             return 2
@@ -2582,6 +3028,17 @@ def main():
             if now_v != ver:
                 say('🛑 并发冲突：version 已从 {} 变为 {}（拒绝写入，请重跑）'.format(ver, now_v))
                 return 2
+
+        # ★ P0.3：CSV 与 state 同一事务 —— 先落 CSV；失败时 state 尚未写，直接 rc=1。
+        written_csv = []
+        for op in csv_ops:
+            try:
+                _atomic_write_bytes(op['path'], op['data'])
+                written_csv.append(op)
+            except Exception as exc:  # noqa: BLE001
+                _restore_staged(written_csv)
+                say('❌ CSV 写入失败，state 未写入（rc=1）：{}'.format(exc))
+                return 1
 
         # ★ M2 加固：parents=True —— 演练/新装实例的 runtime/ 可能整体不存在，
         #   原 `mkdir(exist_ok=True)` 在父目录缺失时抛 FileNotFoundError（生产因 runtime 恒存在未暴露）
@@ -2619,6 +3076,7 @@ def main():
             if ab_c is not None:
                 with open(apath_c, 'wb') as f:
                     f.write(ab_c)
+            _restore_staged(written_csv)
             say('❌ validate-state.py 校验失败（rc={}），已回滚本侧 state + ACTIVE；输出：'.format(vrc))
             say(vbuf.getvalue()[-800:])
             return 1
@@ -2632,7 +3090,7 @@ def main():
         log('{} OK iter={} {}'.format(cmd, iid, '; '.join(changed)))
         return 0
     finally:
-        if not force:
+        if not force and _lock_path_ok(lock, rt(canon), iid):
             shutil.rmtree(lock, ignore_errors=True)
 
 

@@ -136,20 +136,57 @@ thresholds:
 
 | 步骤 ID | 步骤名称 | 🟢 简单 | 🟡 中等 | 🔴 复杂 |
 |---------|---------|:-------:|:-------:|:-------:|
-| step-0-sql-gen | 数据库脚本生成 | N/A | mandatory=true | mandatory=true |
-| step-0-sql-review | 脚本审查 | N/A | mandatory=true | mandatory=true |
-| step-0-sql-exec | 脚本执行 | N/A | mandatory=true | mandatory=true |
-| step-1-task-list | 任务清单生成 | mandatory=true | mandatory=true | mandatory=true |
 | step-1-review | 需求评审 | mandatory=false | mandatory=true | mandatory=true |
 | step-2-output | 技术方案 | mandatory=false | mandatory=true | mandatory=true |
 | step-1x-review | 需求格式完整性检查（交叉审查） | N/A | mandatory=false | mandatory=false |
 | step-3x-cross-review | 技术方案L1/L2交叉审查 | N/A | mandatory=true | mandatory=true |
-| step-1-5x-cross-review | 任务清单交叉审查 | N/A | mandatory=true | mandatory=true |
-| step-2-5-kb-refresh | 知识库刷新（06 归档前无条件） | mandatory=true | mandatory=true | mandatory=true |
-| step-fix-1-register | 缺陷修复窗口（step-fix-1-5-handoff → step-fix-2-code → step-fix-3-build → step-fix-4-regress → step-fix-5-reclose，按需触发） | mandatory=false | mandatory=false | mandatory=false |
 | step-2-7-estimate | 初估（类型基线） | mandatory=false | mandatory=true | mandatory=true |
 | step-3-5-reestimate | 复估（收窄） | mandatory=false | mandatory=true | mandatory=true |
-| step-3-6-attribution | 偏差归因 | mandatory=false | mandatory=true | mandatory=true |
+| step-3-6-attribution | 偏差归因 | mandatory=false | mandatory=false | mandatory=false |
+| step-0-baseline-07 | M1 基线记录（baseline-set --phase 07） | mandatory=true | mandatory=true | mandatory=true |
+| step-1-summary | 迭代总结 | mandatory=true | mandatory=true | mandatory=true |
+| step-2-issues | 问题清单 | mandatory=true | mandatory=true | mandatory=true |
+| step-3-patterns | 模式沉淀 | mandatory=false | mandatory=false | mandatory=false |
+| step-3-5-workflow-audit | 工作流一致性审计 | mandatory=true | mandatory=true | mandatory=true |
+| step-4-actions | 行动项 | mandatory=false | mandatory=false | mandatory=false |
+| step-5-lessons | 正向模式提炼 | mandatory=true | mandatory=true | mandatory=true |
+| step-6-archive | 回顾归档 | mandatory=true | mandatory=true | mandatory=true |
+| step-2-5-kb-refresh | 知识库刷新（06 归档前无条件） | mandatory=true | mandatory=true | mandatory=true |
+| step-0-sql-gen | 数据库脚本生成 | N/A | mandatory=true | mandatory=true |
+| step-0-sql-review | 脚本审查 | N/A | mandatory=true | mandatory=true |
+| step-0-sql-exec | 脚本执行 | N/A | mandatory=true | mandatory=true |
+| step-1-task-list | 任务清单生成 | mandatory=true | mandatory=true | mandatory=true |
+| step-1-5-review | 任务清单审查（自审） | mandatory=true | mandatory=true | mandatory=true |
+| step-1-5x-cross-review | 任务清单交叉审查 | N/A | mandatory=true | mandatory=true |
+| step-1-6-user-confirm | 用户确认任务清单通过 | mandatory=true | mandatory=true | mandatory=true |
+| step-3-team-code | Team 编码 | mandatory=true | mandatory=true | mandatory=true |
+| step-4-csproj | csproj 注册 | mandatory=true | mandatory=true | mandatory=true |
+| step-5-build | 编译验证 | mandatory=true | mandatory=true | mandatory=true |
+| step-5-6-complexity-actual | 复杂度实际值回填 | mandatory=true | mandatory=true | mandatory=true |
+| step-6-spec | Spec 合规验证 | mandatory=true | mandatory=true | mandatory=true |
+| step-7-code-review | 代码审查 | mandatory=true | mandatory=true | mandatory=true |
+| step-fix-1-register | 缺陷登记 | mandatory=false | mandatory=false | mandatory=false |
+| step-fix-1-5-handoff | 缺陷修复交接卡生成 | mandatory=false | mandatory=false | mandatory=false |
+| step-fix-2-code | 缺陷修复编码 | mandatory=false | mandatory=false | mandatory=false |
+| step-fix-3-build | 缺陷修复构建验证 | mandatory=false | mandatory=false | mandatory=false |
+| step-fix-4-regress | 失败用例回归 | mandatory=false | mandatory=false | mandatory=false |
+| step-fix-5-reclose | 缺陷关闭 | mandatory=false | mandatory=false | mandatory=false |
+| step-0-baseline-05 | M1 基线记录 | mandatory=true | mandatory=true | mandatory=true |
+| step-0-frontend-build | 前端构建验证 | mandatory=true | mandatory=true | mandatory=true |
+| step-0-5 | 合规检查 | mandatory=true | mandatory=true | mandatory=true |
+| step-0-6-backend-sql-smoke | 后端真库冒烟 | mandatory=true | mandatory=true | mandatory=true |
+| step-1-generate-cases | 自动生成测试用例 | mandatory=true | mandatory=true | mandatory=true |
+| step-2-user-review | 用户审核用例 | mandatory=false | mandatory=false | mandatory=false |
+| step-3-execute | 自动执行【自动】用例 | mandatory=true | mandatory=true | mandatory=true |
+| step-3-5-real-link | 真链路全页面矩阵 + 端点覆盖对账 | mandatory=true | mandatory=true | mandatory=true |
+| step-4-output | 生成测试报告 | mandatory=true | mandatory=true | mandatory=true |
+| step-fix-05-1-register | 缺陷登记（05 侧） | mandatory=false | mandatory=false | mandatory=false |
+| step-fix-05-2-code | 就地修复编码（05 侧） | mandatory=false | mandatory=false | mandatory=false |
+| step-fix-05-3-regress | 失败用例回归（05 侧） | mandatory=false | mandatory=false | mandatory=false |
+| step-fix-05-4-reclose | 缺陷关闭（05 侧） | mandatory=false | mandatory=false | mandatory=false |
+
+> ★ **04/05 已全量登记**：04/05 的所有步骤（含 fix 窗口）均在上表显式列出；
+> `N/A` 只表示该等级下 `status: not_applicable`（须带 `reason`），不改变 `mandatory=true`。
 
 > ★ **步骤 ID 以 `phase-steps.md` 为准**（本表原写 `step-1x-cross-review`，与 2026-07-18 v1.2 更名后的
 > `step-1x-review` 不一致，已统一）。
