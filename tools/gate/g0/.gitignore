@@ -1,0 +1,6 @@
+fixture/state/.codex/skills/iteration-workflow/runtime/metrics/
+fixture/state/.codex/skills/iteration-workflow/runtime/snapshots/
+fixture/state/.codex/skills/iteration-workflow/runtime/*.log
+fixture/state/.codex/skills/iteration-workflow/runtime/write-claims.jsonl
+fixture/state/.codex/skills/iteration-workflow/runtime/*.bak
+fixture/state/.codex/skills/iteration-workflow/runtime/gate-audit.log
