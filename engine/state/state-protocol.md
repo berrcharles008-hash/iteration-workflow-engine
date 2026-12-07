@@ -904,10 +904,12 @@ function gate_check(state):
 | 属性 | 值 |
 |------|-----|
 | 路径 | `$RUNTIME_DIR/{ITERATION_ID}.lock/`（**目录**，非文件） |
-| 内容 | `$RUNTIME_DIR/{ITERATION_ID}.lock/pid`（文件，含 PID + 时间戳） |
-| 创建 | `mkdir(lock_dir)` — 原子，成功=获得锁，失败(E_EXIST)=锁被占用 |
-| 释放 | `rmdir(lock_dir)` 或 `rm -rf(lock_dir)`（删除目录及其内容） |
-| TTL | **60 秒**（锁目录 mtime 超过 60s 视为过期，自动覆盖） |
+| 内容 | `$RUNTIME_DIR/{ITERATION_ID}.lock/owner.json`（JSON：`pid` / `host` / `acquired_at` / `command`） |
+| 创建 | `mkdir(lock_dir)` — 原子，成功=获得锁并写 `owner.json`，失败(E_EXIST)=锁被占用 |
+| 释放 | `rmdir(lock_dir)` 或 `rm -rf(lock_dir)`（删除目录及 `owner.json`；`try/finally` 执行，异常路径同样释放） |
+| TTL | **60 秒**（锁目录 mtime 超过 60s 视为过期，可回收） |
+| 回收 | 同 host 且 owner PID 不存在（或 `pid<=0`）⇒ 死锁，立即回收；否则按 TTL 兜底 |
+| 删除边界 | 仅删除本 iteration 的 `.lock` 目录，且路径必须落在 `$RUNTIME_DIR` 内 |
 
 #### 获取锁流程
 
@@ -917,29 +919,26 @@ Agent 准备写入 state.yaml:
   │   ├── 环境变量 STATE_FORCE_WRITE=1 → 跳过全部锁/版本号检查，直接写入
   │   └── 否则 → 进入 Step 1
   ├── Step 1: 尝试 mkdir 创建 $RUNTIME_DIR/{ITERATION_ID}.lock/
-  │   ├── mkdir 成功 → 写入 lock_dir/pid（"PID:{pid} TS:{ISO_TIMESTAMP}"），进入 Step 2
-  │   └── mkdir 失败（E_EXIST，目录已存在）→ 检查 TTL：
-  │       ├── lock 目录 mtime < now - 60s → 锁过期，删除旧锁目录 → 重试 mkdir
-  │       │   ├── mkdir 成功 → 覆盖旧锁，写入新 pid，进入 Step 2
-  │       │   └── mkdir 仍失败 → 进入等待重试（下面的分支）
-  │       ├── lock 目录 mtime >= now - 60s → 锁有效，等待 1s 后重试 mkdir，最多 3 次
-  │       │   ├── 3次内 mkdir 成功 → 写入 pid，进入 Step 2
-  │       │   └── 3次后仍失败 → BLOCK，报告：
-  │       │       ╔══════════════════════════════════════════╗
-  │       │       ║  🛑 state.yaml 被锁定                     ║
-  │       │       ║                                          ║
-  │       │       ║  锁持有者 PID: {pid}，时间: {ts}          ║
-  │       │       ║  lock 目录: {lock_dir}                   ║
-  │       │       ║                                          ║
-  │       │       ║  可能原因：                               ║
-  │       │       ║  • 另一 Agent 正在写入（正常，等它完成）  ║
-  │       │       ║  • Agent 崩溃后锁残留（60s 后自动过期）   ║
-  │       │       ║                                          ║
-  │       │       ║  请选择：                                ║
-  │       │       ║  1️⃣ 等待（锁将在 60s TTL 后自动释放）    ║
-  │       │       ║  2️⃣ 手动删除 {lock_dir} 后重试            ║
-  │       │       ║  3️⃣ 设置 STATE_FORCE_WRITE=1 强制写入    ║
-  │       │       ╚══════════════════════════════════════════╝
+  │   ├── mkdir 成功 → 写 owner.json（pid / host / acquired_at / command），进入 Step 2
+  │   └── mkdir 失败（E_EXIST，目录已存在）→ 依次判断：
+  │       ├── a. owner.json 可解析、host 与当前 host 相同，且 pid<=0 或该 pid 已不存在
+  │       │      → 视为死锁，删除该 .lock 目录 → 重试 mkdir 一次
+  │       ├── b. 锁目录 mtime 超过 60s TTL
+  │       │      → 视为过期，删除该 .lock 目录 → 重试 mkdir 一次
+  │       ├── c. 其余情况 → BLOCK，rc=2，输出：
+  │       │       ╔══════════════════════════════════════════════════════╗
+  │       │       ║  🛑 state.yaml 被锁定                                 ║
+  │       │       ║  持有者 pid : {pid}                                   ║
+  │       │       ║  host       : {host}                                  ║
+  │       │       ║  acquired_at: {ISO8601}                               ║
+  │       │       ║  command    : {command}                               ║
+  │       │       ║  lock 目录  : {lock_dir}                              ║
+  │       │       ║                                                      ║
+  │       │       ║  可能原因：另一 Agent 正在写入；或崩溃残留锁（可回收）║
+  │       │       ║  请选择：等待 TTL / 手动删除 / STATE_FORCE_WRITE=1   ║
+  │       │       ╚══════════════════════════════════════════════════════╝
+  │       └── d. owner.json 缺失/损坏 → 不 crash，按 b 的 TTL 兜底
+  │       └── 重试 mkdir 仅一次；仍失败 → BLOCK，rc=2（不 sleep 轮询）
   ├── Step 2: 重新读取 state.yaml，记录当前 version
   │   ├── version == 写入前记录的版本号 → 进入 Step 3
   │   └── version != 写入前记录的版本号 → 冲突，释放锁目录，报告：
@@ -953,7 +952,7 @@ Agent 准备写入 state.yaml:
   │       ╚══════════════════════════════════════════╝
   ├── Step 3: 写入 state.yaml（version = 旧版本号 + 1）
   ├── Step 4: 写入后自检（§三.3 校验规则）
-  └── Step 5: 释放锁（删除 $RUNTIME_DIR/{ITERATION_ID}.lock/ 整个目录）
+  └── Step 5: 释放锁（try/finally 删除 $RUNTIME_DIR/{ITERATION_ID}.lock/ 整个目录）
 ```
 
 ### 9.3 完整写入流程（Agent 伪代码）
@@ -1060,6 +1059,24 @@ function write_state_yaml(iteration_id, new_content):
 | `step-reset --step <id> [--force] [--reason "…"]` | 单步回落 `pending`（`completed` 默认拒；`--force` 必须配 `--reason`；幂等零写入） |
 | `phase-finish` | 仅 `current_phase=="07"`：登记 07 completed + `phase_status`/`iteration_status` = completed（幂等零写入） |
 | `self-heal --class <compile\|artifact\|state> --attempt <1..3> --subject "<文件名:行 或 步骤id>"` | 限次自愈记账（只写 `self_heal` 事件，不改状态字段；见 `../collab/self-heal-protocol.md` §3） |
+| `segment-complete --file <json>` | ★ P0.3：`events[]` 追加 `segment_complete` + `$RUNTIME_DIR/metrics/segment-runs.csv`；按 `segment_run_id` 幂等（重复 `ALREADY COMPLETE`，零写入） |
+| `intervention-request --file <json>` | ★ P0.3：`events[]` 追加 `intervention_requested` + `metrics/interventions.csv`；按 `intervention_id` 幂等；`scheduled_gate` 缺省 false |
+| `intervention-resolve --file <json>` | ★ P0.3：按 `intervention_id` 回填 `resolved_at` / `human_minutes` / `resolution` + `intervention_resolved`；未找到 rc=2 |
+| `activity-record --file <json>` | ★ P0.3：只追加 `metrics/activity.jsonl`；不建锁、不写 state/ACTIVE/`events[]` |
+
+**P0.3 payload 与落点（`$RUNTIME_DIR/metrics/`）**
+
+- `segment-complete`：`segment_run_id` / `segment_id` / `result` 必填；可选 `iteration_id`（缺省 ACTIVE）、`attempt`、`started_at`、`finished_at`、`terminal_reason`、`human_repair`、`engine_patch`、`rollback`、`reset_count`。CSV 列：`segment_run_id,iteration_id,segment_id,attempt,started_at,finished_at,result,terminal_reason,human_repair,engine_patch,rollback,reset_count`。
+- `intervention-request`：`intervention_id` 必填；可选 `iteration_id`、`phase`（缺省 `current_phase`）、`step_id`、`origin`、`blocking`、`type`、`requested_at`、`resolved_at`、`human_minutes`、`resolution`、`channel`、`scheduled_gate`。CSV 列：`intervention_id,iteration_id,phase,step_id,origin,blocking,type,requested_at,resolved_at,human_minutes,resolution,channel,scheduled_gate`。
+- `intervention-resolve`：`intervention_id` 必填；`resolved_at` 缺省当前时刻；`human_minutes` / `resolution` 回填。已解决且值相同 ⇒ 幂等零写入；值不同 ⇒ rc=2。
+- `activity-record`：`kind` 必填；可选 `ts`、`iteration_id`、`phase`（缺省 `current_phase`）、`step_id`、`command_id`、`last_progress_at`、`detail`。JSONL 列：`ts,iteration_id,phase,step_id,kind,command_id,last_progress_at,detail`。
+- 事务：CSV 先落盘；CSV 写失败 ⇒ rc=1 且 state 未写；state 校验失败 ⇒ state / ACTIVE / CSV 一并回滚（不留下半条事件）。
+
+> ★ **mandatory 校验（只读）**：driver 在每个 node 前运行
+> `python scripts/validate-mandatory.py --root <skill-root> --state <state.yaml> --json`；
+> 冲突、缺失、重复或未知步骤即 STOP，不执行该 node。N/A 步骤须 `status: not_applicable`
+> 并带 `reason`（兼容 `skip_reason`）；`mandatory` 仍为 true。该校验不写 state/ACTIVE，**不新增写命令**。
+> 回归：`python scripts/run-mandatory-tests.py`（隔离夹具，不触碰真实 state）。
 
 **单次调用内部保证**（与 §9.1~9.4 等价）：加锁（mkdir + TTL 60s）→ 读 canonical → **幂等检查** → 文本级改字段 → `version+1` / `last_updated` → 变更前重读比对（乐观锁）→ 备份 `runtime/snapshots/` → **双副本写** → 两侧 ACTIVE Line2（含 `UPDATED`）→ **单源校验**（同进程执行 `scripts/validate-state.py`；失败 ⇒ state + ACTIVE **双侧回滚**）→ 自留痕 → 释放锁。
 环境变量：`STATE_FORCE_WRITE=1`（逃生口，跳过锁与版本比对）、`STATE_APPLY_ROOT`（演练/隔离根）、`STATE_APPLY_SESSION`（留痕 session）。
@@ -1090,7 +1107,7 @@ events:
 | **不做事件溯源** | 状态字段仍是唯一真相源，**不由 events 重放推导** state（做重放等于重写状态机，明确不做） |
 | **历史 fail-open** | 旧 state 无 `events` 属正常态，不回溯补齐；消费方输出 `—` 而非 0 |
 
-事件最小集（`state-apply.py` 的 `EVENT_OF` 映射）：`session_summary` / `step_completed` / `step_skipped` / `step_reset` / `phase_finished` / `self_heal` / `task_completed` / `phase_advanced` / `blocker_added` / `blocker_removed` / `defect_opened` / `defect_closed` / `state_patched` / `steps_appended` / `workflow_team_rotated` / `engine_baseline_set`。
+事件最小集（`state-apply.py` 的 `EVENT_OF` 映射）：`session_summary` / `step_completed` / `step_skipped` / `step_reset` / `phase_finished` / `self_heal` / `task_completed` / `phase_advanced` / `blocker_added` / `blocker_removed` / `defect_opened` / `defect_closed` / `state_patched` / `steps_appended` / `workflow_team_rotated` / `engine_baseline_set` / `segment_complete` / `intervention_requested` / `intervention_resolved`。
 
 用途：① 恢复时回答「上次为什么停、停过几次、谁批准」；② 运行健康度评分「控制流健康 / 错误恢复」两维的唯一低成本数据源（此前要跨 `write-claims.jsonl` + `gate-audit.log` + 106 个快照做 diff）。
 

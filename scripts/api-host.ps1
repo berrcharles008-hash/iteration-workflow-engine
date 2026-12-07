@@ -13,14 +13,17 @@
 param(
     [Parameter(Position = 0)][ValidateSet('start','stop','status','ready')][string]$Command = 'status',
     [int]$Port = 6337,
-    [string]$Base = 'http://127.0.0.1'
+    [string]$Base = 'http://127.0.0.1',
+    [string]$WebDemo = '',
+    [switch]$NoState,
+    [int]$ProbeTimeoutSec = 60
 )
 $ErrorActionPreference = 'Stop'
 
 $SkillRoot  = Split-Path -Parent $PSScriptRoot
 $StateFile  = Join-Path $SkillRoot 'runtime\m2a-host.state'
 $RepoRoot   = Split-Path (Split-Path (Split-Path $SkillRoot -Parent) -Parent) -Parent
-$WebDemo    = Join-Path $RepoRoot 'back-end\EmergencyCriticalIllnessCenter\Web.Demo'
+if (-not $WebDemo) { $WebDemo = Join-Path $RepoRoot 'back-end\EmergencyCriticalIllnessCenter\Web.Demo' }
 $IisExpress = 'C:\Program Files (x86)\IIS Express\iisexpress.exe'
 $ProbePath  = '/sj_web_app/webapi/ecicsyncsource/PagedListDto'
 
@@ -36,14 +39,18 @@ function Get-ListenerInfo([int]$p) {
     return $null
 }
 function Test-HostProbe([string]$base, [int]$p) {
-    try {
-        $r = Invoke-WebRequest -Uri ("{0}:{1}{2}" -f $base, $p, $ProbePath) -Method POST `
-             -ContentType 'application/x-www-form-urlencoded' -Body 'query={}' `
-             -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop
-        return ($r.StatusCode -eq 200)
-    } catch { return $false }
+    foreach ($b in @($base, 'http://localhost')) {
+        try {
+            $r = Invoke-WebRequest -Uri ("{0}:{1}{2}" -f $b, $p, $ProbePath) -Method POST `
+                 -ContentType 'application/x-www-form-urlencoded' -Body 'query={}' `
+                 -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop
+            if ($r.StatusCode -eq 200) { return $true }
+        } catch { }
+    }
+    return $false
 }
 function Save-HostState([int]$startPid) {
+    if ($NoState) { return }
     # best-effort: if the primary state location is ACL-denied, fall back to a writable temp
     $s = @{ host = 'iis-express-x86'; port = $Port; startedPid = $startPid; startedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); note = 'M2a-managed IIS Express instance' }
     $json = $s | ConvertTo-Json
@@ -62,12 +69,16 @@ function Save-HostState([int]$startPid) {
 function Start-IisExpress([int]$p) {
     if (-not (Test-Path $IisExpress)) { throw "IIS Express not found: $IisExpress" }
     $pathArg = '/path:"{0}"' -f $WebDemo
-    $argList = @('/site:M2A-WebDemo', "/port:$p", $pathArg, '/clr:v4.0', '/platform:x86')
-    Write-Host "[api-host] starting 32-bit IIS Express (port $p, path $WebDemo)"
+    $argList = @("/port:$p", $pathArg, '/clr:v4.0')
+    Write-Host "[api-host] starting IIS Express (port $p, path $WebDemo)"
     return (Start-Process -FilePath $IisExpress -ArgumentList $argList -WindowStyle Hidden -PassThru)
 }
 function Wait-Ready([string]$b, [int]$p) {
-    for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Seconds 2; if (Test-HostProbe $b $p) { return $true } }
+    $deadline = (Get-Date).AddSeconds($ProbeTimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-HostProbe $b $p) { return $true }
+        Start-Sleep -Seconds 1
+    }
     return $false
 }
 
@@ -84,18 +95,22 @@ switch ($Command) {
             exit 0
         }
         $proc = Start-IisExpress $Port
+        Write-Host "[api-host] IIS Express pid $($proc.Id) starting on :$Port"
         if (Wait-Ready $Base $Port) {
             Save-HostState $proc.Id
             Write-Host "[api-host] IIS Express started (pid $($proc.Id)) -> :$Port ready"
             exit 0
         }
-        Write-Host "[api-host] IIS Express did not reach 200 on :$Port within 60s"
+        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+        Write-Host "[api-host] IIS Express did not reach 200 on :$Port within ${ProbeTimeoutSec}s"
         exit 1
     }
     'start' {
         if (Test-PortListening $Port) { Write-Host "[api-host] :$Port already in use -> reuse, not starting a second host"; exit 0 }
         $proc = Start-IisExpress $Port
+        Write-Host "[api-host] IIS Express pid $($proc.Id) starting on :$Port"
         if (Wait-Ready $Base $Port) { Save-HostState $proc.Id; Write-Host "[api-host] IIS Express started (pid $($proc.Id))"; exit 0 }
+        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
         Write-Host "[api-host] start timeout"; exit 1
     }
     'stop' {
