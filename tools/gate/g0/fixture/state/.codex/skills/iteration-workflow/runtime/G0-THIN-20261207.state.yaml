@@ -1,0 +1,164 @@
+﻿# 迭代状态文件 — G0 fixture（测试代填，不作为真实迭代通过证据）
+version: 1
+iteration_id: "G0-THIN-20261207"
+iteration_status: "in_progress"
+started_at: "2026-12-07T10:00"
+complexity: "🟢"
+current_phase: "04"
+phase_status: "in_progress"
+last_updated: "2026-12-07T10:00"
+last_session_summary: "G0 fixture seed; pending only 1-6 / team-code / step-3-execute"
+requirement_ref: "G0-THIN-20261207"
+requirement_source: "design/m2b-gate0-brief.md §5"
+estimate_net_h: 0.3
+estimate_lo: 0.2
+estimate_hi: 0.5
+estimate_stage: "01"
+estimate_basis: "engine:G0-fixture"
+phase_history:
+  - phase: "01"
+    status: "completed"
+    completed_at: "2026-12-07T10:00"
+  - phase: "02"
+    status: "completed"
+    completed_at: "2026-12-07T10:01"
+  - phase: "03"
+    status: "completed"
+    completed_at: "2026-12-07T10:02"
+phase_steps:
+  - id: "step-0-sql-gen"
+    name: "数据库脚本生成"
+    status: "not_applicable"
+    reason: "G0 fixture 无 DDL/DML"
+    mandatory: true
+  - id: "step-0-sql-review"
+    name: "脚本审查"
+    status: "not_applicable"
+    reason: "G0 fixture 无脚本"
+    mandatory: true
+  - id: "step-0-sql-exec"
+    name: "脚本执行"
+    status: "not_applicable"
+    reason: "G0 fixture 无脚本"
+    mandatory: true
+  - id: "step-1-5x-cross-review"
+    name: "独立Agent交叉审查任务清单"
+    status: "not_applicable"
+    reason: "G0 fixture 为 🟢 复杂度"
+    mandatory: true
+  - id: "step-1-review"
+    name: "需求评审"
+    status: "completed"
+    mandatory: false
+  - id: "step-2-output"
+    name: "技术方案"
+    status: "completed"
+    mandatory: false
+  - id: "step-2-7-estimate"
+    name: "初估"
+    status: "completed"
+    mandatory: false
+  - id: "step-3-5-reestimate"
+    name: "复估"
+    status: "completed"
+    mandatory: false
+  - id: "step-3-6-attribution"
+    name: "偏差归因"
+    status: "completed"
+    mandatory: false
+  - id: "step-2-5-kb-refresh"
+    name: "知识库刷新"
+    status: "completed"
+    mandatory: true
+  - id: "step-1-task-list"
+    name: "任务清单生成"
+    status: "completed"
+    mandatory: true
+  - id: "step-1-5-review"
+    name: "任务清单审查"
+    status: "completed"
+    mandatory: true
+  - id: "step-1-6-user-confirm"
+    name: "用户确认任务清单通过"
+    status: "pending"
+    mandatory: true
+  - id: "step-3-team-code"
+    name: "Team 编码（fixture 薄切片）"
+    status: "pending"
+    mandatory: true
+  - id: "step-4-csproj"
+    name: "csproj 注册"
+    status: "not_applicable"
+    reason: "G0 fixture 薄切片无 C# 变更"
+    mandatory: true
+  - id: "step-5-build"
+    name: "编译验证"
+    status: "not_applicable"
+    reason: "G0 fixture 薄切片无 C# 变更"
+    mandatory: true
+  - id: "step-5-6-complexity-actual"
+    name: "复杂度实际值回填"
+    status: "completed"
+    mandatory: true
+  - id: "step-6-spec"
+    name: "Spec 合规验证"
+    status: "not_applicable"
+    reason: "G0 fixture 无 ADDED 文件且非复杂级"
+    mandatory: true
+  - id: "step-7-code-review"
+    name: "代码审查"
+    status: "completed"
+    mandatory: true
+  - id: "step-0-baseline-05"
+    name: "M1 基线记录"
+    status: "completed"
+    mandatory: true
+  - id: "step-0-frontend-build"
+    name: "前端构建验证"
+    status: "not_applicable"
+    reason: "G0 fixture 不执行真实前端构建"
+    mandatory: true
+  - id: "step-0-5"
+    name: "合规检查"
+    status: "completed"
+    mandatory: true
+  - id: "step-0-6-backend-sql-smoke"
+    name: "后端真库冒烟"
+    status: "not_applicable"
+    reason: "G0 fixture 无后端变更"
+    mandatory: true
+  - id: "step-1-generate-cases"
+    name: "自动生成测试用例"
+    status: "completed"
+    mandatory: true
+  - id: "step-2-user-review"
+    name: "用户审核用例"
+    status: "not_applicable"
+    reason: "G0 fixture 可选步骤"
+    mandatory: false
+  - id: "step-3-execute"
+    name: "自动执行【自动】用例"
+    status: "pending"
+    mandatory: true
+  - id: "step-3-5-real-link"
+    name: "真链路全页面矩阵"
+    status: "not_applicable"
+    reason: "G0 fixture 仅跑 M2a 只读 API 用例"
+    mandatory: true
+  - id: "step-4-output"
+    name: "生成测试报告"
+    status: "completed"
+    mandatory: true
+tasks_total: 3
+tasks_completed: 0
+tasks_pending:
+  - id: "T-G0-1"
+    file: "runtime/m2b-gate0/fixture/frontend/g0-node-marker.txt"
+    op: "修改"
+    desc: "fixture 前端薄切片"
+blockers: []
+defects: []
+rollback_checks: []
+events: []
+
+

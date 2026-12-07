@@ -80,6 +80,11 @@ logs/
 # ★ 2026-12-07：整个 runtime/ 均为本地证据（state / ACTIVE / metrics / snapshots /
 #   m2b-gate0 产物），随实例走、不入库；下方细则是历史遗留，保留作语义说明。
 runtime/
+# ★ 例外：G0 夹具种子必须入库，否则 clean checkout 无法复跑 9 步闭环
+!tools/gate/g0/fixture/state/.codex/skills/iteration-workflow/runtime/
+tools/gate/g0/fixture/state/.codex/skills/iteration-workflow/runtime/*
+!tools/gate/g0/fixture/state/.codex/skills/iteration-workflow/runtime/ACTIVE
+!tools/gate/g0/fixture/state/.codex/skills/iteration-workflow/runtime/G0-THIN-20261207.state.yaml
 # Runtime state files are project-specific and should not be committed
 runtime/*.state.yaml
 runtime/*.state.archived.yaml
