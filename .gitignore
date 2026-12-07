@@ -77,6 +77,9 @@ logs/
 # ====================
 # Runtime / Local state (engine-specific)
 # ====================
+# ★ 2026-12-07：整个 runtime/ 均为本地证据（state / ACTIVE / metrics / snapshots /
+#   m2b-gate0 产物），随实例走、不入库；下方细则是历史遗留，保留作语义说明。
+runtime/
 # Runtime state files are project-specific and should not be committed
 runtime/*.state.yaml
 runtime/*.state.archived.yaml
