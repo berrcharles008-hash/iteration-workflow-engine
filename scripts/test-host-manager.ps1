@@ -78,7 +78,11 @@ function Invoke-HostManager([string[]]$Arguments) {
     $text = $stdout + $stderr
     $json = Convert-JsonSafe $stdout
     if ($null -eq $json) { $json = Convert-JsonSafe $text }
-    Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    foreach ($f in @($outFile, $errFile)) {
+        try {
+            if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction Stop }
+        } catch { }
+    }
     return [pscustomobject]@{ rc = $rc; out = $text; json = $json }
 }
 

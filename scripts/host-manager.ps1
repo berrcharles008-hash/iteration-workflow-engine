@@ -37,6 +37,18 @@ $ApiHost     = Join-Path $PSScriptRoot 'api-host.ps1'
 $ProbePath   = '/sj_web_app/webapi/ecicsyncsource/PagedListDto'
 $FrontendRel = 'front-end\ecic_critical_illness_center'
 
+# 删除临时/日志文件：句柄仍被托管进程占用时只跳过，不中断启动流程
+# （safe-delete 包装会把 IOException 当终止性错误抛出，-ErrorAction SilentlyContinue 压不住）
+function Remove-FileQuiet([string[]]$paths) {
+    foreach ($p in $paths) {
+        try {
+            if ($p -and (Test-Path -LiteralPath $p)) {
+                Remove-Item -LiteralPath $p -Force -ErrorAction Stop
+            }
+        } catch { }
+    }
+}
+
 function Resolve-ProjectRoot([string]$hint) {
     $candidates = @()
     if ($hint) { $candidates += $hint }
@@ -198,7 +210,7 @@ function Start-FrontendHost {
     Ensure-RuntimeDir
     $outLog = Join-Path $LogDir '8080.out.log'
     $errLog = Join-Path $LogDir '8080.err.log'
-    Remove-Item -LiteralPath $outLog, $errLog -Force -ErrorAction SilentlyContinue
+    Remove-FileQuiet @($outLog, $errLog)
 
     $oldNode = $env:NODE_OPTIONS
     $oldBrowser = $env:BROWSER
@@ -246,7 +258,7 @@ function Start-ApiHost([int]$p) {
     if (-not (Test-Path -LiteralPath $ApiHost)) { throw "api-host.ps1 not found: $ApiHost" }
     Ensure-RuntimeDir
     $log = Join-Path $LogDir ("{0}.out.log" -f $p)
-    Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+    Remove-FileQuiet @($log)
 
     $tag = [guid]::NewGuid().ToString('N')
     $tmpOut = Join-Path $env:TEMP ("api-host-$tag.out")
@@ -262,7 +274,7 @@ function Start-ApiHost([int]$p) {
     $out = @()
     if (Test-Path -LiteralPath $tmpOut) { $out += Get-Content -LiteralPath $tmpOut -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $tmpErr) { $out += Get-Content -LiteralPath $tmpErr -ErrorAction SilentlyContinue }
-    Remove-Item -LiteralPath $tmpOut, $tmpErr -Force -ErrorAction SilentlyContinue
+    Remove-FileQuiet @($tmpOut, $tmpErr)
     $out | Set-Content -LiteralPath $log -Encoding UTF8
 
     $joined = $out -join "`n"

@@ -3,3 +3,5 @@ M1,done,design/m1-evidence/m1-gonogo-2026-12-03.md,2026-12-03,"Pilot 3/3 PASS; q
 M1-BACKFLOW,done,design/m1-backflow-result-2026-12-03.md,2026-12-03,"A1 code + A2 node-spec + A3 tests; A6 OK; state 83/83; gate 127/127"
 M2a,done,runtime/metrics/m2a-result-2026-12-03.md,2026-12-03,"GO; 3/3 PASS; median 1039 ms; request/response/keylogs evidence; P/B/R/D/X classified"
 M2b,not started,engine-evolution-roadmap.md §5 M2b,2026-12-03,"Not initiated; separate initiation and estimate required"
+M2b-Gate0-P0,done,design/m2b-gate0-p0-result.md,2026-12-07,"Go 8/8 regression; 0.83 person-days; backflow 9/9 MATCH"
+M2b-Gate0-G0,conditional-go,design/m2b-gate0-g0-result.md,2026-12-07,"9/9 loop PASS; host 7/7; gate codebuddy 103/103 SKIP0; codex 7 deny fail-open = D-1 deferred; A6 aligned"
