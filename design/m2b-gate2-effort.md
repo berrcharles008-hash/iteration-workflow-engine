@@ -28,7 +28,7 @@
 | 判据 | 公式 | 上限 |
 |:--|:--|:--|
 | A（累计） | `Σ hours where basis=measured`（含 Gate 0/1 中标记 measured 的部分） | ≤25 人日 |
-| 缺失率 | `count(basis=estimated) / count(all)` | ≤25%；超限则判据记 `undetermined` |
+| 缺失率 | 每个 WBS **必须**有 1 行 `estimated` + 1 行 `measured`（双行制） | 缺 `estimated` ⇒ 判据 A `undetermined` |
 | B（本轮） | `Σ hours where gate=Gate2` | ≤7 人日 |
 
 结算（当前值）：
@@ -79,3 +79,21 @@ PY
 
 > ★ **口径缺陷（须在 Gate 3 前裁定）**：D1-A 的双口径在本次落地后暴露断点——Gate 0/1 只有 `estimated`、Gate 2 只有 `measured`，判据 A 因此记为 `undetermined`。
 > 修正方向：① 每个 Gate 同时产出 `estimated` 与 `measured` 两行；② 或把 A 改为「`estimated` 求和 ≤25」，B 保留 `measured`。本文件不改判据，交由 Gate 2 结果文档裁定。
+
+## 五、口径重裁（2026-12-08 收尾，用户批准）
+
+原 D1-A 的判据 A（`Σ measured ≤25`）在落地后暴露断点：Gate 0/1 只有 `estimated`、Gate 2 只有 `measured` ⇒ A 恒 `undetermined`。裁定如下：
+
+| 项 | 新口径 |
+|:--|:--|
+| 行制 | **双行制**：每个 WBS 开工写 `estimated`（P50 计划值）、收工写 `measured`（墙钟），同行 `gate+wbs` 成对 |
+| 判据 A | **`Σ estimated`** 表示「人日工程投入」，作预算口径；`measured` 只作「实际耗时」观察，两者**不相加、不换算** |
+| 判据 B | 保留 `Σ measured`（Gate 增量 ≤7）作「本轮实际墙钟」上限 |
+| 累计上限 | **废弃「累计 25 人日」硬止损**，改为 **「每个 Gate 增量 ≤7 人日」**；累计值只作记录 |
+
+**依据（实测）**：补登 Gate 2 的 6 行 `estimated`（P50 拆分 0.5/1.0/1.5/1.0/0.5/0.5 = 5.0）后，
+`Σ estimated = 8.83（Gate0）+ 17.00（Gate1）+ 5.00（Gate2）= 30.83`。
+即「累计 25」在 Gate 2 开工前就已被历史 25.83 突破，该上限从来不是「Gate 2 是否超支」的有效判据。
+改按 Gate 增量控制后：Gate 2 = 5.00（估）/ 1.60（实测），均 ≤7。
+
+> 影响面：Gate 3 任务书 §3 直接引用本节口径；`gate-effort.csv` 行数由 8 增至 14（7 对成对行 + 2 行历史）。
