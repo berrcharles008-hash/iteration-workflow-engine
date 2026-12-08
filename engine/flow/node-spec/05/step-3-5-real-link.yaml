@@ -5,6 +5,13 @@ step_id: step-3-5-real-link
 version: 1
 artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/05-real-link.json"
 exit_criteria:
+  - id: ec-link-run
+    desc: 复用 6337 并真调只读 API（slow 层；SkipFrontend：Gate 2 不依赖前端 8080 冷启动；用例由迭代侧 case json 指定）
+    check: cmd_exit
+    tier: slow
+    args:
+      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/g1-real-link.ps1 -IterationId {iteration_id} -SkipFrontend -Case fieldmap-list-readonly -CaseJson \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/real-link-case.json\""
+      timeout_s: 900
   - id: ec-link-file
     desc: 真链路结果文件存在
     check: file_exists
@@ -25,13 +32,6 @@ exit_criteria:
     args:
       path: "{artifact}"
       pointer: "/hosts"
-  - id: ec-link-run
-    desc: host-manager 拉起/复用 8080+6337 并真调只读 API（slow 层；用例由迭代侧 case json 指定）
-    check: cmd_exit
-    tier: slow
-    args:
-      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/g1-real-link.ps1 -IterationId {iteration_id} -Case fieldmap-list-readonly -CaseJson \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/real-link-case.json\""
-      timeout_s: 900
 pack_inputs:
   - path: "{artifact}"
     anchor: null

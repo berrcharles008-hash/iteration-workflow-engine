@@ -16,7 +16,8 @@ param(
     [int]$FrontendTimeoutSec = 240,
     [int]$ApiTimeoutSec = 120,
     [string]$Case = '',
-    [string]$CaseJson = ''
+    [string]$CaseJson = '',
+    [switch]$SkipFrontend
 )
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -66,6 +67,9 @@ function Invoke-WithTimeout([string]$exe, [string[]]$argv, [int]$timeoutSec, [st
     $errTask = $proc.StandardError.ReadToEndAsync()
     $exited = $proc.WaitForExit($timeoutSec * 1000)
     if (-not $exited) {
+        # ★ Gate 2（2026-12-08）：只 Kill 父进程杀不掉 npm/node 子进程树 ⇒ 实测卡死 26 分钟未返回。
+        #   先用 taskkill /T 杀整棵树，再兜底 Kill 自身。
+        try { & taskkill /PID $proc.Id /T /F 2>$null | Out-Null } catch {}
         try { $proc.Kill() } catch {}
         [System.IO.File]::WriteAllText($so, '', (New-Object System.Text.UTF8Encoding($false)))
         return @{ rc = 124; out = ''; timed_out = $true }
@@ -114,7 +118,9 @@ $hosts.api_6337 = Test-Port $h 6337
 Stage ("probe 8080={0} 6337={1}" -f $hosts.frontend_8080, $hosts.api_6337)
 
 # ② 只对未就绪端口单独 start（各自硬超时）
-if (-not $hosts.frontend_8080) {
+if ($SkipFrontend) {
+    Stage 'stage=skip-8080 (SkipFrontend)'
+} elseif (-not $hosts.frontend_8080) {
     Stage ("stage=start-8080 timeout={0}s" -f $FrontendTimeoutSec)
     $r = Invoke-WithTimeout 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HostMgr,
         'start', '-ProjectRoot', $ProjectRoot, '-Port', '8080', '-FrontendTimeoutSec', [string]$FrontendTimeoutSec, '-Json') ($FrontendTimeoutSec + 30) 'start8080'

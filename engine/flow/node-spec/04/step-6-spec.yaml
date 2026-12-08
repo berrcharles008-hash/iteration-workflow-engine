@@ -12,7 +12,7 @@ exit_criteria:
     args:
       path: "{artifact}"
       headings:
-        - "新增文件"
+        - "## 新增文件"
       mode: any
   - id: ec-lint
     desc: 任务清单版式自检 ERROR 0
