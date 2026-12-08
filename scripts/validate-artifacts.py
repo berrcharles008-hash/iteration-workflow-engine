@@ -182,9 +182,23 @@ def phase_dir_candidates(iter_dir, art):
 
 
 def find_artifact_files(iter_dir, art):
-    """按 filenames 精确匹配 basename；dir_prefix 限定子目录。返回绝对路径列表（已排序）。"""
+    """按 filenames 精确匹配 basename；dir_prefix 限定子目录。
+
+    ★ #98（2026-12-08）：同时接受**迭代根目录平铺产物**（如 `01-需求记录.md`）。
+      只扫一层、且文件名须带 dir_prefix 前缀，避免把其他阶段/根级文档误计入；
+      baseline 用的 collect_phase_files 不受影响。
+    """
     names = set(art.get('filenames') or [])
+    prefix = (art.get('dir_prefix') or '').strip()
     hits = []
+    try:
+        for fn in os.listdir(iter_dir):
+            if fn in names and (not prefix or fn.startswith(prefix)):
+                p = os.path.join(iter_dir, fn)
+                if os.path.isfile(p):
+                    hits.append(p)
+    except OSError:
+        pass
     for d in phase_dir_candidates(iter_dir, art):
         for dirpath, _dirs, files in os.walk(d):
             for fn in files:

@@ -35,8 +35,9 @@ $SjLogDir   = Join-Path $RepoRoot 'back-end\EmergencyCriticalIllnessCenter\Web.D
 $EvidenceRoot = Join-Path $SkillRoot 'runtime\metrics\m2a-evidence'
 $HostScript = Join-Path $PSScriptRoot 'api-host.ps1'
 
-# --- M2a write-case whitelist (brief sec1/sec8): empty -> no write case may run by default ---
-$WriteCaseWhitelist = @()
+# --- M2a write-case whitelist (brief sec1/sec8) ---
+# Gate 3（2026-12-08）：写用例显式登记（brief §4.4 W-2）。未在此清单 ⇒ 即便带 -AllowWrite 也拒绝。
+$WriteCaseWhitelist = @('fieldmap-write-atomic', 'fieldmap-switch-write')
 
 # --- Frozen case table (single case in M2a scope) ---
 $Cases = @{}
@@ -67,12 +68,16 @@ if ($CaseJson) {
     if ($ext.ContentType) { $ct = [string]$ext.ContentType }
     $bd = 'query={}'
     if ($null -ne $ext.Body) { $bd = [string]$ext.Body }
+    # Gate 3（2026-12-08 · #100）：Steps[] 链式用例；缺省为单步（Gate 1/2 行为不变）
+    $steps = $null
+    if ($null -ne $ext.Steps) { $steps = @($ext.Steps) }
     $Cases[$Case] = @{
         Method      = [string]$ext.Method
         Path        = [string]$ext.Path
         ContentType = $ct
         Body        = $bd
         IsWrite     = [bool]$ext.IsWrite
+        Steps       = $steps
     }
     Write-Host ("[api-verify] case '{0}' overridden by {1} -> {2}" -f $Case, $CaseJson, $Cases[$Case].Path)
 }
@@ -194,6 +199,126 @@ function Test-CaseAssertions([string]$body, [hashtable]$asserts) {
     return $results
 }
 
+function Get-Prop([object]$o, [string]$name) {
+    if ($null -eq $o) { return $null }
+    $p = $o.PSObject.Properties[$name]
+    if ($null -eq $p) { return $null }
+    return $p.Value
+}
+
+function Test-HasProp([object]$o, [string]$name) {
+    if ($null -eq $o) { return $false }
+    return ($null -ne $o.PSObject.Properties[$name])
+}
+
+# Gate 3（2026-12-08 · #100）：模板占位 {{name}} 注入上一步提取值
+function Expand-Template([string]$s, [hashtable]$vars) {
+    if ($null -eq $s) { return '' }
+    $out = [string]$s
+    foreach ($k in $vars.Keys) { $out = $out.Replace('{{' + $k + '}}', [string]$vars[$k]) }
+    return $out
+}
+
+# Gate 3：点号路径取值，支持 `D.Data[0].RowId` 与 `D.Data.0.RowId`
+function Get-JsonValue([object]$root, [string]$path) {
+    $cur = $root
+    foreach ($seg in ([string]$path -split '\.')) {
+        if ($null -eq $cur) { return $null }
+        if ($seg -match '^(.*)\[(\d+)\]$') {
+            $name = $Matches[1]
+            $idx = [int]$Matches[2]
+            if ($name) { $cur = Get-Prop $cur $name }
+            if ($null -eq $cur) { return $null }
+            $arr = @($cur)
+            if ($idx -ge $arr.Count) { return $null }
+            $cur = $arr[$idx]
+        } elseif ($seg -match '^\d+$') {
+            $arr = @($cur)
+            if ([int]$seg -ge $arr.Count) { return $null }
+            $cur = $arr[[int]$seg]
+        } else {
+            $cur = Get-Prop $cur $seg
+        }
+    }
+    return $cur
+}
+
+# Gate 3：单步通用断言（HttpStatus / WrapperOk / TotalMin / RowFields / FieldEquals / FieldEmpty / FieldContains / BodyNotMatch）
+function Test-StepAssertions([string]$body, [int]$status, [object]$step) {
+    $results = @()
+    $json = $null
+    try { $json = $body | ConvertFrom-Json } catch { $json = $null }
+    $api = Get-Prop $step 'Asserts'
+
+    $expectStatus = 200
+    if (Test-HasProp $api 'HttpStatus') { $expectStatus = [int](Get-Prop $api 'HttpStatus') }
+    $results += @{ check = ('http_' + $expectStatus); ok = ($status -eq $expectStatus); detail = ('status=' + $status) }
+
+    if (Test-HasProp $api 'WrapperOk') {
+        if ([bool](Get-Prop $api 'WrapperOk')) {
+            $cVal = 'parse-fail'; $tVal = 'parse-fail'
+            if ($null -ne $json) { $cVal = [string](Get-Prop $json 'C'); $tVal = [string](Get-Prop $json 'T') }
+            $wrapperOk = ($null -ne $json -and $cVal -eq '0' -and $tVal -eq 'SUCCESS')
+            $results += @{ check = 'apiwrapper_ok'; ok = $wrapperOk; detail = ("C=$cVal, T=$tVal") }
+        }
+    }
+    if (Test-HasProp $api 'TotalMin') {
+        $total = -1
+        $dv = Get-Prop $json 'D'
+        $tv = Get-Prop $dv 'Total'
+        if ($null -ne $tv) { $total = [int]$tv }
+        $min = [int](Get-Prop $api 'TotalMin')
+        $results += @{ check = ('total_ge_' + $min); ok = ($total -ge $min); detail = ('Total=' + $total) }
+    }
+    if (Test-HasProp $api 'RowFields') {
+        $row0 = $null
+        $dv = Get-Prop $json 'D'
+        $dataArr = @(Get-Prop $dv 'Data')
+        if ($dataArr.Count -gt 0 -and $null -ne $dataArr[0]) { $row0 = $dataArr[0] }
+        $fieldsOk = ($null -ne $row0)
+        $missing = @()
+        if ($null -ne $row0) {
+            $names = @($row0.PSObject.Properties | ForEach-Object { $_.Name })
+            foreach ($f in @(Get-Prop $api 'RowFields')) {
+                if ($names -notcontains [string]$f) { $fieldsOk = $false; $missing += [string]$f }
+            }
+        }
+        $missDesc = ''
+        if ($missing.Count -gt 0) { $missDesc = '; missing=' + ($missing -join ',') }
+        $results += @{ check = 'key_fields_present'; ok = $fieldsOk; detail = ('row0=' + $(if ($null -eq $row0) { 'none' } else { 'present' }) + $missDesc) }
+    }
+    if (Test-HasProp $api 'FieldEquals') {
+        $map = Get-Prop $api 'FieldEquals'
+        foreach ($pp in $map.PSObject.Properties) {
+            $val = Get-JsonValue $json $pp.Name
+            $ok = ([string]$val -eq [string]$pp.Value)
+            $results += @{ check = ('field_' + $pp.Name); ok = $ok; detail = ('actual=' + [string]$val + ' expect=' + [string]$pp.Value) }
+        }
+    }
+    if (Test-HasProp $api 'FieldEmpty') {
+        foreach ($fp in @(Get-Prop $api 'FieldEmpty')) {
+            $val = Get-JsonValue $json ([string]$fp)
+            $ok = ($null -eq $val -or [string]$val -eq '')
+            $results += @{ check = ('field_empty_' + [string]$fp); ok = $ok; detail = ('actual=' + [string]$val) }
+        }
+    }
+    if (Test-HasProp $api 'FieldContains') {
+        $map = Get-Prop $api 'FieldContains'
+        foreach ($pp in $map.PSObject.Properties) {
+            $val = Get-JsonValue $json $pp.Name
+            $ok = ([string]$val).Contains([string]$pp.Value)
+            $results += @{ check = ('field_contains_' + $pp.Name); ok = $ok; detail = ('actual=' + [string]$val + ' needle=' + [string]$pp.Value) }
+        }
+    }
+    if (Test-HasProp $api 'BodyNotMatch') {
+        foreach ($re in @(Get-Prop $api 'BodyNotMatch')) {
+            $hit = [string]$body -match [string]$re
+            $results += @{ check = ('body_not_match_' + [string]$re); ok = (-not $hit); detail = ('matched=' + $hit) }
+        }
+    }
+    return $results
+}
+
 # ===== run =====
 if (-not $Cases.ContainsKey($Case)) { Write-Host "unknown case: $Case"; exit 1 }
 $caseDef = $Cases[$Case]
@@ -237,47 +362,113 @@ $passCount = 0
 $failCount = 0
 $runTimings = @()
 
+$stepsTotal = 0
 for ($k = 1; $k -le $Repeat; $k++) {
     $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
     $runDir = Resolve-EvidenceDir (Join-Path $EvidenceRoot ("{0}-run{1}" -f $ts, $k))
     # directory creation + writable fallback handled inside Write-Evidence
 
     $logWindow = Get-Date
-    $reqMeta = "method=$($caseDef.Method) url=$url content-type=$($caseDef.ContentType) body=$($caseDef.Body)"
-
-    $resp = $null; $respStatus = 0; $respErr = ''
-    try {
-        $resp = Invoke-WebRequest -Uri $url -Method $caseDef.Method -ContentType $caseDef.ContentType -Body $caseDef.Body -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
-        $respStatus = $resp.StatusCode
-    } catch {
-        $respStatus = 0
-        $respErr = $_.Exception.Message
-        $resp = $null
-    }
-    $respBody = '(no body - request failed)'
-    if ($null -ne $resp) { $respBody = $resp.Content }
-
-    # assertions
+    $vars = @{}
+    $stepDefs = @($caseDef.Steps)
     $results = @()
-    $statusOk = ($respStatus -eq 200)
-    $results += @{ check = 'http_200'; ok = $statusOk; detail = ("status=" + $respStatus) }
-    if (($null -ne $resp) -and (-not $respErr)) {
-        $results += @(Test-CaseAssertions $respBody $asserts)
+    $evidenceReq = ''
+    $evidenceResp = ''
+    $stepCount = 0
+    $respStatusLast = 0
+
+    if ($stepDefs.Count -eq 0 -or $null -eq $stepDefs[0]) {
+        # ---- legacy 单步路径（Gate 1/2 证据形态不变）----
+        $reqMeta = "method=$($caseDef.Method) url=$url content-type=$($caseDef.ContentType) body=$($caseDef.Body)"
+
+        $resp = $null; $respStatus = 0; $respErr = ''
+        try {
+            $resp = Invoke-WebRequest -Uri $url -Method $caseDef.Method -ContentType $caseDef.ContentType -Body $caseDef.Body -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+            $respStatus = $resp.StatusCode
+        } catch {
+            $respStatus = 0
+            $respErr = $_.Exception.Message
+            $resp = $null
+        }
+        $respBody = '(no body - request failed)'
+        if ($null -ne $resp) { $respBody = $resp.Content }
+
+        $statusOk = ($respStatus -eq 200)
+        $results += @{ check = 'http_200'; ok = $statusOk; detail = ("status=" + $respStatus) }
+        if (($null -ne $resp) -and (-not $respErr)) {
+            $results += @(Test-CaseAssertions $respBody $asserts)
+        } else {
+            $results += @{ check = 'body_present'; ok = $false; detail = $respErr }
+        }
+
+        $respHeaderLines = '(no headers)'
+        if (($null -ne $resp) -and ($null -ne $resp.Headers)) { $respHeaderLines = ($resp.Headers | Out-String) }
+        $evidenceReq = $reqMeta
+        $evidenceResp = ("status=$respStatus`n---- headers ----`n$respHeaderLines`n---- body ----`n$respBody")
+        $respStatusLast = $respStatus
+        $stepCount = 1
     } else {
-        $results += @{ check = 'body_present'; ok = $false; detail = $respErr }
+        # ---- Gate 3 链式路径（#100）：Steps[] + Extract + 占位注入 + 逐步断言 ----
+        foreach ($st in $stepDefs) {
+            $stepCount++
+            $stName = [string](Get-Prop $st 'Name')
+            if (-not $stName) { $stName = ('step' + $stepCount) }
+            $stMethod = [string](Get-Prop $st 'Method')
+            if (-not $stMethod) { $stMethod = 'POST' }
+            $stCt = [string](Get-Prop $st 'ContentType')
+            if (-not $stCt) { $stCt = 'application/x-www-form-urlencoded' }
+            $stPath = Expand-Template ([string](Get-Prop $st 'Path')) $vars
+            $stBody = Expand-Template ([string](Get-Prop $st 'Body')) $vars
+            $stUrl = "{0}:{1}{2}" -f $Base, $Port, $stPath
+            $evidenceReq += ("[" + $stName + "] method=$stMethod url=$stUrl body=$stBody`n")
+
+            $resp = $null; $respStatus = 0; $respErr = ''
+            try {
+                $resp = Invoke-WebRequest -Uri $stUrl -Method $stMethod -ContentType $stCt -Body $stBody -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+                $respStatus = $resp.StatusCode
+            } catch {
+                $respStatus = 0
+                $respErr = $_.Exception.Message
+                $resp = $null
+            }
+            $respBody = '(no body - request failed)'
+            if ($null -ne $resp) { $respBody = $resp.Content }
+            $respStatusLast = $respStatus
+            $evidenceResp += ("[" + $stName + "] status=$respStatus err=$respErr`n---- body ----`n$respBody`n")
+
+            $stepRes = @()
+            if (($null -ne $resp) -and (-not $respErr)) {
+                $stepRes = @(Test-StepAssertions $respBody $respStatus $st)
+            } else {
+                $stepRes = @(@{ check = 'body_present'; ok = $false; detail = $respErr })
+            }
+            foreach ($r in $stepRes) { $r['step'] = $stName; $results += $r }
+
+            $ex = Get-Prop $st 'Extract'
+            if ($null -ne $ex) {
+                $jsonObj = $null
+                try { $jsonObj = $respBody | ConvertFrom-Json } catch { $jsonObj = $null }
+                foreach ($pp in $ex.PSObject.Properties) {
+                    $val = $null
+                    if ($null -ne $jsonObj) { $val = Get-JsonValue $jsonObj ([string]$pp.Value) }
+                    $vars[$pp.Name] = $val
+                    $evidenceResp += ("[" + $stName + "] extract " + $pp.Name + "=" + [string]$val + "`n")
+                }
+            }
+        }
     }
+
     $failChecks = @($results | Where-Object { -not $_.ok })
     $allOk = ($failChecks.Count -eq 0)
     if ($allOk) { $passCount++ } else { $failCount++ }
+    if ($stepCount -gt $stepsTotal) { $stepsTotal = $stepCount }
 
     # evidence: request / response / key-logs (3 classes)
-    Write-Evidence $runDir 'request.txt'  $reqMeta
-    $respHeaderLines = '(no headers)'
-    if (($null -ne $resp) -and ($null -ne $resp.Headers)) { $respHeaderLines = ($resp.Headers | Out-String) }
-    Write-Evidence $runDir 'response.txt' ("status=$respStatus`n---- headers ----`n$respHeaderLines`n---- body ----`n$respBody")
+    Write-Evidence $runDir 'request.txt'  $evidenceReq
+    Write-Evidence $runDir 'response.txt' $evidenceResp
     $keylogs = Get-KeyLogLines $logWindow
     Write-Evidence $runDir 'keylogs.txt' ($keylogs -join "`n")
-    Write-Evidence $runDir 'result.json' (@{ run = $k; case = $Case; pass = $allOk; assertions = $results; http_status = $respStatus } | ConvertTo-Json -Depth 6)
+    Write-Evidence $runDir 'result.json' (@{ run = $k; case = $Case; pass = $allOk; steps_total = $stepCount; assertions = $results; http_status = $respStatusLast } | ConvertTo-Json -Depth 8)
     $verdict = 'FAIL'
     if ($allOk) { $verdict = 'PASS' }
     Write-Evidence $runDir 'verdict.txt' $verdict
@@ -286,7 +477,7 @@ for ($k = 1; $k -le $Repeat; $k++) {
     $runEnd = Get-Date
     $runTimings += @{ run = $k; elapsedMs = [int64]($runEnd - $logWindow).TotalMilliseconds; pass = [bool]$allOk; dir = $runDir }
 
-    Write-Host ("[api-verify] run {0} : {1} ({2} assertions, {3} failed)" -f $k, $verdict, $results.Count, $failChecks.Count)
+    Write-Host ("[api-verify] run {0} : {1} ({2} assertions, {3} failed, steps={4})" -f $k, $verdict, $results.Count, $failChecks.Count, $stepCount)
 }
 
 $totalEnd = Get-Date
@@ -297,8 +488,10 @@ if ($runTimings.Count -gt 0) {
     if ($n % 2 -eq 1) { $medianMs = $sorted[[int]($n / 2)] } else { $medianMs = [int64]((($sorted[($n/2)-1] + $sorted[($n/2)]) / 2)) }
 }
 $medianOk = ($null -ne $medianMs -and $medianMs -le 600000)
+$allStepsPass = ($failCount -eq 0 -and $stepsTotal -gt 0)
 $summary = @{
     case = $Case; repeat = $Repeat; pass = $passCount; fail = $failCount;
+    steps_total = $stepsTotal; all_steps_pass = $allStepsPass;
     wallClockMedianMs = $medianMs; wallClockCeilingMs = 600000; medianOk = $medianOk
     runs = $runTimings
 }
@@ -313,6 +506,7 @@ try {
 
 Write-Host ""
 Write-Host ("[api-verify] summary: {0}/{1} passed; wall-clock median {2} ms (ceiling 600000 ms)" -f $passCount, $Repeat, $medianMs)
+Write-Host ("[api-verify] steps={0} all_steps_pass={1}" -f $stepsTotal, $allStepsPass)
 if ($medianOk) { Write-Host '[api-verify] wall-clock within <=10min' } else { Write-Host '[api-verify] wall-clock EXCEEDS <=10min ceiling' }
 
 if ($failCount -gt 0) { exit 1 }

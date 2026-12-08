@@ -1,16 +1,17 @@
 # Gate 1 必检节点：05 / step-3-5-real-link
+# Gate 3（2026-12-08）：用例改为写面链式（brief §4.2 A · REQ-004-B2），-AllowWrite + Steps[]（#100）
 # 判据来源：m2b-gate1-brief.md §5.2 / §8.2 第 9 步（真链路，不 dry-run）
 # 证据：runtime/m2b-gate1/runs/<迭代ID>/logs/05-real-link.json
 step_id: step-3-5-real-link
-version: 1
+version: 2
 artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/05-real-link.json"
 exit_criteria:
   - id: ec-link-run
-    desc: 复用 6337 并真调只读 API（slow 层；SkipFrontend：Gate 2 不依赖前端 8080 冷启动；用例由迭代侧 case json 指定）
+    desc: 复用 6337 并真调写面链式用例（slow 层；SkipFrontend：Gate 3 不依赖前端 8080 冷启动）
     check: cmd_exit
     tier: slow
     args:
-      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/g1-real-link.ps1 -IterationId {iteration_id} -SkipFrontend -Case fieldmap-list-readonly -CaseJson \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/real-link-case.json\""
+      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/g1-real-link.ps1 -IterationId {iteration_id} -SkipFrontend -AllowWrite -Case fieldmap-write-atomic -CaseJson \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/real-link-case.json\""
       timeout_s: 900
   - id: ec-link-file
     desc: 真链路结果文件存在
@@ -25,6 +26,13 @@ exit_criteria:
     args:
       path: "{artifact}"
       pointer: "/reachable"
+  - id: ec-link-steps
+    desc: 链式用例 >=2 步且整体通过（#100 两段式生效）
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/check-evidence.py --file \"{artifact}\" --require steps_total>=2 --require all_steps_pass=true"
+      timeout_s: 60
   - id: ec-link-not-dry
     desc: 非 dry_run（真调，不做冻结样本回放）
     check: json_has

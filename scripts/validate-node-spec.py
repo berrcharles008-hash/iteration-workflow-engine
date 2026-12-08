@@ -29,6 +29,8 @@ FAST_CMD_SCRIPTS = (
     'check-03-page-tables.py', 'check-05-render-list.py', 'check-s1-anchors.py',
     # Gate 2（2026-12-08）：与 state-apply.py 的 FAST_CMD_SCRIPTS 保持同一清单
     'check-csproj-include.py',
+    # Gate 3（2026-12-08）：证据 JSON 取值断言（#100 两段式 / 写库回滚证据）
+    'check-evidence.py',
 )
 TOP_KEYS = ('step_id', 'version', 'artifact', 'exit_criteria', 'pack_inputs')
 

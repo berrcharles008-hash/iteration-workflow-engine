@@ -57,7 +57,7 @@
                                             目录下全部 md 的 sha256 前 16 位）
   artifact-check [--phase NN] [--require-baseline] [--json]
                                             ★只读：基线后「新增/变化/未变」分类；**未变** = 沿用旧文件⇒拒
-  freeze-set [--phase NN] [--force] [--repo <path>]
+  freeze-set [--phase NN] [--force] [--reanchor] [--repo <path>]
                                            F1：记 engine_baseline（5 根位 sha + commit）；一次性锚，
                                            重复执行恒幂等（ALREADY FROZEN，零写入）；退出码 0 / 2
   freeze-check [--phase NN] [--save] [--require-frozen] [--json]
@@ -798,6 +798,8 @@ FAST_CMD_SCRIPTS = (
     'check-03-page-tables.py', 'check-05-render-list.py', 'check-s1-anchors.py',
     # Gate 2（2026-12-08）：后端 .cs 是否全部登记进 .csproj（复用 cmd_zero 白名单机制）
     'check-csproj-include.py',
+    # Gate 3（2026-12-08）：证据 JSON 取值断言（#100 两段式 / 写库回滚证据）
+    'check-evidence.py',
 )
 RESUME_FLAGS = ('--json', '--assert', '--pack', '--slow', '--max-lines', '--ref')
 
@@ -2079,6 +2081,26 @@ def cmd_freeze_set(lines, canon, iid, args, stamp):
         say('freeze-set: --phase <01..07> required')
         return 2, ''
     old = parse_engine_baseline('\n'.join(lines))
+    # ★ R-6（2026-12-08 · Gate 3）：只重锚 source.commit，不重算 files/sha（冻结面不动）。
+    #   背景：engine_baseline 记 e3e5aa8，实际 Gate 2 改动在 54839ce/f749897/359a8a0；
+    #   --force 会整块重冻（files 也变），无法只修 commit。重复 --reanchor 幂等（同 commit 零变化）。
+    if old is not None and '--reanchor' in args:
+        repo, commit, anchored = resolve_engine_repo(opt(args, '--repo', '') or old['source'].get('repo') or '', canon)
+        if not commit:
+            say('freeze-set --reanchor: 引擎版本解析失败（repo 不可达或非仓库）')
+            return 2, ''
+        if old['source'].get('commit') == commit:
+            say('ALREADY ANCHORED commit=%s files=%d' % (commit, len(old['files'])))
+            log('freeze-set ALREADY ANCHORED iter={} commit={}'.format(iid, commit))
+            return 0, ''
+        set_block(lines, ENGINE_KEY,
+                  freeze_block(old['at'], old['phase'], repo, commit, anchored, old['files']),
+                  anchor_after='last_session_summary')
+        detail = ('engine_baseline reanchor: %s -> %s (files/shas unchanged, at=%s)'
+                  % (old['source'].get('commit') or 'null', commit, old['at'] or '?'))
+        say('BASELINE REANCHORED %s -> %s files=%d at=%s'
+            % (old['source'].get('commit') or 'null', commit, len(old['files']), old['at'] or '?'))
+        return 0, detail
     if old is not None and '--force' not in args:
         at, n = old['at'] or '?', len(old['files'])
         say('ALREADY FROZEN at=%s phase=%s files=%d' % (at, old['phase'] or '?', n))

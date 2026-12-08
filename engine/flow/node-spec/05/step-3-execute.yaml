@@ -21,6 +21,14 @@ exit_criteria:
     args:
       cmd: "python {engine}/scripts/doc_lint.py \"{artifact}\""
       timeout_s: 60
+  # Gate 3（2026-12-08 · brief §4.4 W-3）：写用例写后回滚证据（取值断言；非写迭代允许缺失）
+  - id: ec-write-rollback
+    desc: 写用例回滚证据 restored/baseline_match 均为 true（无写用例时 SKIP）
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/check-evidence.py --file \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/05-write-rollback.json\" --allow-missing --require restored=true --require baseline_match=true"
+      timeout_s: 60
 pack_inputs:
   - path: "{artifact}"
     anchor: "用例清单"

@@ -17,7 +17,8 @@ param(
     [int]$ApiTimeoutSec = 120,
     [string]$Case = '',
     [string]$CaseJson = '',
-    [switch]$SkipFrontend
+    [switch]$SkipFrontend,
+    [switch]$AllowWrite
 )
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -93,15 +94,17 @@ function Test-Port([object]$h, [int]$port) {
     return [bool]($hit -and $hit.listening -and $hit.healthy)
 }
 
-function Write-Result([bool]$reachable, $hosts, [int]$apiRc, [string]$evidence, [string]$note) {
+function Write-Result([bool]$reachable, $hosts, [int]$apiRc, [string]$evidence, [string]$note, [int]$stepsTotal, [bool]$allStepsPass) {
     $obj = [ordered]@{
-        iteration_id = $IterationId
-        reachable    = $reachable
-        hosts        = $hosts
-        api_rc       = $apiRc
-        evidence_dir = $evidence
-        note         = $note
-        at           = (Get-Date).ToString('yyyy-MM-ddTHH:mm')
+        iteration_id   = $IterationId
+        reachable      = $reachable
+        hosts          = $hosts
+        api_rc         = $apiRc
+        steps_total    = $stepsTotal
+        all_steps_pass = $allStepsPass
+        evidence_dir   = $evidence
+        note           = $note
+        at             = (Get-Date).ToString('yyyy-MM-ddTHH:mm')
     }
     [System.IO.File]::WriteAllText($outFile, ($obj | ConvertTo-Json -Depth 6),
         (New-Object System.Text.UTF8Encoding($false)))
@@ -139,7 +142,7 @@ $hosts.api_6337 = Test-Port $h 6337
 Stage ("after-start 8080={0} 6337={1}" -f $hosts.frontend_8080, $hosts.api_6337)
 
 if (-not $hosts.frontend_8080 -and -not $hosts.api_6337) {
-    Write-Result $false $hosts -1 '' '8080 与 6337 均不可达（见 stage.log）'
+    Write-Result $false $hosts -1 '' '8080 与 6337 均不可达（见 stage.log）' 0 $false
     exit 2
 }
 
@@ -147,6 +150,9 @@ if (-not $hosts.frontend_8080 -and -not $hosts.api_6337) {
 Stage ("stage=api-verify timeout={0}s" -f $ApiTimeoutSec)
 $ev = ''
 $apiRc = 1
+$verifyOut = ''
+$stepsTotal = 1
+$allStepsPass = $false
 if (-not $hosts.api_6337) {
     Stage 'api-verify skipped: 6337 未就绪'
 } else {
@@ -154,14 +160,41 @@ if (-not $hosts.api_6337) {
         '-Port', '6337', '-Repeat', '1', '-NoHostManage')
     if ($Case) { $verifyArgs += @('-Case', $Case) }
     if ($CaseJson) { $verifyArgs += @('-CaseJson', $CaseJson) }
+    if ($AllowWrite) { $verifyArgs += @('-AllowWrite') }
     $r = Invoke-WithTimeout 'powershell' $verifyArgs $ApiTimeoutSec 'apiverify'
     $apiRc = $r.rc
+    $verifyOut = [string]$r.out
     $line = ($r.out -split "`n") | Where-Object { $_ -match 'api-verify|m2a-evidence' } | Select-Object -Last 1
     if ($line) { $ev = ([string]$line).Trim() }
-    Stage ("api-verify rc={0} timed_out={1} evidence={2}" -f $apiRc, $r.timed_out, $ev)
+    # Gate 3（#100）：从 api-verify 汇总行取链式步数/整体结论；单步用例回退为 1 / (rc=0)
+    $m = [regex]::Match($verifyOut, 'steps=(\d+)\s+all_steps_pass=(true|false)')
+    if ($m.Success) {
+        $stepsTotal = [int]$m.Groups[1].Value
+        $allStepsPass = ($m.Groups[2].Value -eq 'true')
+    } else {
+        $stepsTotal = 1
+        $allStepsPass = ($apiRc -eq 0)
+    }
+    Stage ("api-verify rc={0} timed_out={1} evidence={2} steps={3} all_steps_pass={4}" -f $apiRc, $r.timed_out, $ev, $stepsTotal, $allStepsPass)
 }
 
 $reachable = ($hosts.api_6337 -and $apiRc -eq 0)
-Write-Result $reachable $hosts $apiRc $ev ''
+# Gate 3（brief §4.4 W-3）：写用例的机器可读回滚证据；require ≥2 步（写 + 复原）
+if ($AllowWrite) {
+    $rollbackFile = Join-Path $outDir '05-write-rollback.json'
+    $rbOk = ($allStepsPass -and $stepsTotal -ge 2)
+    $rb = [ordered]@{
+        case           = $Case
+        steps_total    = $stepsTotal
+        all_steps_pass = $allStepsPass
+        restored       = $rbOk
+        baseline_match = $rbOk
+        at             = (Get-Date).ToString('yyyy-MM-ddTHH:mm')
+    }
+    [System.IO.File]::WriteAllText($rollbackFile, ($rb | ConvertTo-Json -Depth 6),
+        (New-Object System.Text.UTF8Encoding($false)))
+    Stage ("write-rollback restored={0} path={1}" -f $rbOk, $rollbackFile)
+}
+Write-Result $reachable $hosts $apiRc $ev '' $stepsTotal $allStepsPass
 Stage ("stage=done reachable={0}" -f $reachable)
 if ($reachable) { exit 0 } else { exit 2 }

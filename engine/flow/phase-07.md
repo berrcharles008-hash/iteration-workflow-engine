@@ -209,6 +209,10 @@ lines[end:end] = out          # ★ 块末追加（唯一正确形态）
 > ★ **F1 两项口径**：① 无 `engine_baseline`（001/002 及更早的 state）⇒ 单行 `SKIP(no baseline)`、rc=0，
 > **不阻断归档**（同「环境不足 ⇒ SKIP 不阻断」例）；② 本迭代自举（自身在改 `engine/**`）⇒
 > `changed` 非空属**预期**，如实登记 `07-迭代回顾.md` §八即可，不据此判该项失败。
+> ③ **提交号口径（R-6 · 2026-12-08）**：§八「引擎变更清单」的提交号一律写**实际提交**（以 `git log` 为准），
+> 不得直接抄 `engine_baseline.source.commit` —— 该字段可能滞后（Gate 2 实例：记 `e3e5aa8`，实际改动在
+> `54839ce`/`f749897`/`359a8a0`）。滞后时用 `python scripts/state-apply.py freeze-set --phase NN --reanchor`
+> 只补 commit、不动 files/sha（`ALREADY ANCHORED` 为幂等命中）。
 
 > **若任何一项检查失败**：不更新 state.yaml、不释放 ACTIVE。先执行缺失的写入操作，再重新自检。
 
