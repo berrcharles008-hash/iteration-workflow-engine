@@ -3948,7 +3948,7 @@ function buildNewIterationHandoffPrompt(num, auto) {
     '',
     '收尾（必须）：',
     '14) state 回写（phase_status: completed + last_session_summary）+ 输出简报（做了什么 ｜ 改了哪些文件 ｜ 越过了哪些确认门及依据 ｜ 下一步建议）。',
-    '15) `node tools/qqbot/notify.qqbot.js --kind done --what "新迭代 <ID> 01-需求记录已产出，待你确认（附要点）"`。',
+    '15) `node tools/qqbot/notify.qqbot.js --kind done --priority high --what "新迭代 <ID> 01-需求记录已产出，待你确认（附要点）"`（★ 业务里程碑必带 --priority high，静默期也必达）。',
   ].join('\n');
 }
 /**

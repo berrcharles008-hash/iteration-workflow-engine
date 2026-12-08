@@ -628,6 +628,18 @@ node tools/qqbot/notify.qqbot.js --kind progress --what "…"                   
 
 **去重与投递解耦**：`done` 去重状态在发送前写入；若服务回执 `snoozed:true`，客户端**回滚**本次写入（值差 ≤2s 才删），避免「被丢弃一次 ⇒ 10min 内兜底也发不出」。`--priority high` 仍写去重状态（防 fallback 双发），但不检查窗口。
 
+**★ 业务里程碑白名单（必须带 `--priority high`）**：调用方按场景判定，不靠文案猜测——
+
+| 场景 | 是否带 high |
+|:--|:--:|
+| 迭代收口 / 阶段交付 / 发布完成 / 验收结果 | ✅ 必带 |
+| 待用户确认的里程碑（如「01 已产出，待确认」） | ✅ 必带 |
+| 门禁 / 不可逆动作结果（已走 `gate` 的无需重复） | ✅ 必带 |
+| 数据迁移 / 批量造数 / DDL 执行结果 | ✅ 必带 |
+| Stop 钩子兜底（`--fallback`）、中间步骤完成、心跳、上下线 | ❌ 不带（噪音） |
+
+> 判定口诀：**丢掉会让用户误判业务状态或需要用户回话的 ⇒ high；丢掉只是少一条进度 ⇒ 不带。**
+
 **边界**：`QQ_NOTIFY=0` / `.qq-notify-off` 是**总开关**，仍拦一切（含 high）；`priority` 只绕 snooze，不绕总开关与平台限频。
 
 **不可逆动作强制决策**（`gate-check.mjs`）：拦截原因命中 `svn commit / git push / run_ddl / drop|truncate table / 部署|发布 / 删除文件` ⇒ 不再发普通拦截通知，而是**立即发一条单向知会**（`notify.qqbot.js --kind gate`，detached spawn）。
