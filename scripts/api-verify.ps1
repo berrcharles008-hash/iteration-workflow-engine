@@ -180,7 +180,11 @@ function Test-CaseAssertions([string]$body, [hashtable]$asserts) {
         $fieldsOk = $false; $missing += 'row0'; $row0Desc = 'none'
     } else {
         $names = @($row0.PSObject.Properties | ForEach-Object { $_.Name })
-        foreach ($f in @('RowId','SourceCode','SourceType','IsActive')) {
+        $expectFields = @('RowId','SourceCode','SourceType','IsActive')
+        if ($asserts.ContainsKey('RowFields') -and $asserts.RowFields) {
+            $expectFields = @($asserts.RowFields)
+        }
+        foreach ($f in $expectFields) {
             if ($names -notcontains $f) { $fieldsOk = $false; $missing += $f }
         }
     }
@@ -222,6 +226,13 @@ if (-not $NoHostManage) {
 
 $url = "{0}:{1}{2}" -f $Base, $Port, $caseDef.Path
 $asserts = @{ TotalMin = 1; SourceCode = 'CHEST_PAIN_SYNC_API' }
+# Gate 2：用例侧可覆盖断言参数（含 RowFields 期望字段清单），避免把数据源 DTO 的字段名写死在通用断言里
+if ($CaseJson -and $ext -and $ext.Asserts) {
+    foreach ($ap in $ext.Asserts.PSObject.Properties) {
+        if ($ap.Name -eq 'RowFields') { $asserts['RowFields'] = @($ap.Value) }
+        else { $asserts[$ap.Name] = $ap.Value }
+    }
+}
 $passCount = 0
 $failCount = 0
 $runTimings = @()
