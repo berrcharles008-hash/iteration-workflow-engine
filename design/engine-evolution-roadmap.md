@@ -161,7 +161,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | **M3** | 自愈 / 自改写 | **研究假设，不排期** | 需单独立项与证据 | 未估算 | §5 M3 |
 | **M4** | 阶段消失 | **研究方向** | 不排期 | 未估算 | §5 M4 |
 
-> **里程碑状态（2026-12-08）**：M1=done（试点 3/3，Go/No-Go=继续评估 M2a；M1-BACKFLOW=done）；M2a=done（GO）；M2b=Gate 0 Go（P0 8/8；G0 9/9，D-1 已关闭，driver 已入库并重跑）；**Gate 1=Go**（2026-12-08：样本 A 1 次干净 `04→05`，13 必检节点 41 条判据全 pass（fast 37 + slow 4），8 N/A，`segment-runs` `pass`/`reset_count=0`，见 `design/m2b-gate1-result-2026-12-08.md`）；Gate 2 待立项与估时；M2b 全量未批准。
+> **里程碑状态（2026-12-08）**：M1=done（试点 3/3，Go/No-Go=继续评估 M2a；M1-BACKFLOW=done）；M2a=done（GO）；M2b=Gate 0 Go；**Gate 1=Go**（13 必检 / 41 判据，`consecutive_count=1`）；**Gate 2=Go**（17 必检 / 52 判据，`consecutive_count=2`，见 `design/m2b-gate2-result-2026-12-08.md`）；**Gate 3 任务书已批准**（样本 A · REQ-004-B2 写面，改造入库 `014b6b6`），待样本迭代 04→05；M2b 全量未批准。
 
 > **工期口径**：只对已立项范围有效；M3/M4 不给交付工期。任何“必须完成”的表述都不成立。
 
@@ -255,7 +255,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 
 #### M2b · 可脱手
 
-**状态**：Gate 0 Go；**Gate 1=Go（2026-12-08）**——样本 A 1 次干净 `04→05`，13 必检节点全 pass，无修复 / 无 `step-reset` / 无 engine patch，证据 `design/m2b-gate1-result-2026-12-08.md`；Gate 2（第 2 个真实迭代）待立项与估时；M2b 全量未批准。
+**状态**：Gate 0 Go；**Gate 1=Go / Gate 2=Go（2026-12-08）**——Gate 2：样本 `2026-12-08-002-字段映射只读接口` 1 次干净 `04→05`，17 必检 / 52 判据全 pass，`consecutive_count=2`，证据 `design/m2b-gate2-result-2026-12-08.md`；**Gate 3 任务书已批准、工程改造已入库（`014b6b6`）**——样本 A · REQ-004-B2 写面，待样本迭代 `04→05`；M2b 全量未批准。
 
 **目标**：在 M2a 的验证通道之上，让两个区段可连续推进
 **毕业判据**：单区段连续跑完 3 次，人工介入 ≤ 1 次/区段，且介入类型仅为「口径不清 / 风险接受」
