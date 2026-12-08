@@ -1,0 +1,31 @@
+# Gate 1 必检节点：04 / step-1-6-user-confirm（scheduled gate）
+# 判据来源：m2b-gate1-brief.md §5.1 / §8.2 第 3~4 步
+# 证据：runtime/m2b-gate1/runs/<迭代ID>/approval-summary.json（真实批准，非测试代填）
+step_id: step-1-6-user-confirm
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/approval-summary.json"
+exit_criteria:
+  - id: ec-approval-file
+    desc: 审批摘要存在（STOP 时产出）
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-approval-decided
+    desc: 摘要含 decided_at（真实批准留痕）
+    check: json_has
+    tier: fast
+    args:
+      path: "{artifact}"
+      pointer: "/decided_at"
+  - id: ec-state
+    desc: 审批时 state 校验通过
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/validate-state.py \"{engine}/runtime/{iteration_id}.state.yaml\""
+      timeout_s: 60
+pack_inputs:
+  - path: "{artifact}"
+    anchor: null
+    max_lines: 60

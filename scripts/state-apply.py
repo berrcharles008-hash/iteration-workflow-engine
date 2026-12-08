@@ -37,17 +37,22 @@
   self-heal --class <c> --attempt <1..3> --subject "<…>"
                                             限次自愈记账（事件 self_heal；不改状态字段；
                                             c ∈ compile|artifact|state，超限走 blocker-add）
-  append-steps --steps "id|name|status|mandatory;…"
+  append-steps --steps "id|name|status|mandatory[|reason];…"
                                             phase_steps **块末追加**（替代 phase-07 内联脚本；
-                                            重复 id 即拒绝；status 缺省 pending / mandatory 缺省 true）
+                                            重复 id 即拒绝；status 缺省 pending / mandatory 缺省 true；
+                                            第 5 段 reason 可选，提供即写 `reason:` 行 ——
+                                            N/A 步骤（status=not_applicable）须带理由，见
+                                            state-protocol §9.6）
+  step-na --id <step-id> --reason "…"        把已存在的步骤置 `status=not_applicable` 并写入/覆盖
+                                            理由行（`reason:`）；既有步骤无法重 append 时的修复通道
   rotate-team [--reason "…"]                 所有 in_progress 步骤回落 pending（会话/模型切换后接手）
   resume [--json]                            ★只读：返回下一步行动（不建锁/不备份/不写 state 与 ACTIVE）
-  resume --assert [--ref <phase>/<step-id>] [--json]
-                                             ★只读 fast：按 node-spec 求值；不写 state；
+  resume --assert [--ref <phase>/<step-id>] [--slow] [--json]
+                                             ★只读：按 node-spec 求值；不写 state；
                                                unconfigured/stale/missing 与 skipped/not_run 分离
+                                               默认 fast 层；`--slow` 追加 slow 层（cmd_exit / judge_json）
   resume --pack [--ref <phase>/<step-id>] [--max-lines N] [--json]
                                              ★只读：输出最小上下文包（pack hash 确定性）
-                                             M1 不启用 --slow（传入即显式报错）
   baseline-set [--phase NN]                  M1：记 artifact_baseline（阶段**开始**时调用；记当前阶段
                                             目录下全部 md 的 sha256 前 16 位）
   artifact-check [--phase NN] [--require-baseline] [--json]
@@ -529,6 +534,7 @@ EVENT_OF = {
     'summary': 'session_summary',
     'step-complete': 'step_completed',
     'step-skip': 'step_skipped',
+    'step-na': 'step_na',
     'task-done': 'task_completed',
     'phase-advance': 'phase_advanced',
     'blocker-add': 'blocker_added',
@@ -1031,6 +1037,74 @@ def _check_cmd_zero(args, spec, iid, phase):
     return proc.returncode == 0, 'rc=%d | %s' % (proc.returncode, tail)
 
 
+SLOW_CMD_PREFIX = ('npm', 'npm.cmd', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe',
+                   'dotnet', 'dotnet.exe', 'msbuild', 'msbuild.exe')
+
+
+def _check_cmd_exit(args, spec, iid, phase):
+    """slow 层：执行构建/宿主类命令并要求 rc=0（首 token 限白名单，防 YAML 任意执行）。"""
+    cmd = str((args or {}).get('cmd') or '')
+    if not cmd:
+        return None, 'skipped: cmd 缺省'
+    expanded = _expand_path(cmd, spec, iid, phase)
+    try:
+        argv = shlex.split(expanded, posix=False)
+    except Exception as exc:
+        return None, 'skipped: 命令解析失败 (%s)' % exc
+    argv = [x.strip('"') for x in argv]
+    if not argv:
+        return None, 'skipped: 空命令'
+    head = os.path.basename(argv[0]).lower()
+    if head not in SLOW_CMD_PREFIX:
+        return None, 'skipped: 非 slow 白名单命令（%s）' % head
+    cwd_arg = str((args or {}).get('cwd') or '')
+    workdir = _resolve_path(_expand_path(cwd_arg, spec, iid, phase)) if cwd_arg else ROOT
+    if not workdir.is_dir():
+        return False, '工作目录不存在: ' + str(workdir)
+    exe = shutil.which(argv[0]) or argv[0]
+    run_argv = [exe] + argv[1:]
+    if os.name == 'nt' and exe.lower().endswith(('.cmd', '.bat')):
+        run_argv = [os.environ.get('COMSPEC', 'cmd.exe'), '/c', exe] + argv[1:]
+    try:
+        timeout = int((args or {}).get('timeout_s') or 300)
+    except Exception:
+        timeout = 300
+    try:
+        proc = subprocess.run(run_argv, cwd=str(workdir), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=timeout)
+    except Exception as exc:
+        return False, '执行失败: %s' % exc
+    raw = (proc.stdout or '') + (proc.stderr or '')
+    tail = '\n'.join([x for x in raw.splitlines() if x.strip()][-5:])
+    return proc.returncode == 0, 'rc=%d | %s' % (proc.returncode, tail)
+
+
+def _check_judge_json(args, spec, iid, phase):
+    """slow 层：软断言 —— 校验独立 judge 的 JSON 结论（verdict/critical）。"""
+    value = str((args or {}).get('path') or '')
+    if not value:
+        return None, 'skipped: path 缺省'
+    p = _resolve_path(_expand_path(value, spec, iid, phase))
+    if not p.is_file():
+        return None, 'skipped: judge 输出不存在: ' + str(p)
+    try:
+        data = json.loads(read_text(p).lstrip('\ufeff'))
+    except Exception as exc:
+        return False, 'judge 输出非法 JSON: %s' % exc
+    if not isinstance(data, dict):
+        return False, 'judge 输出不是对象'
+    verdict = str(data.get('verdict') or '').lower()
+    if verdict not in ('pass', 'fail'):
+        return False, 'verdict 非法: %r' % data.get('verdict')
+    critical = bool(data.get('critical'))
+    reason = str(data.get('reason') or '')[:120]
+    if verdict == 'fail' and critical:
+        return False, 'critical fail: ' + reason
+    if verdict == 'fail':
+        return True, 'non-critical fail（登记不阻断）: ' + reason
+    return True, 'pass'
+
+
 def _check_yaml_field(args, spec, iid, phase):
     value = str((args or {}).get('path') or '')
     key = str((args or {}).get('key') or '')
@@ -1088,6 +1162,8 @@ def _evaluate_criteria(spec, iid, phase, tiers):
         'file_exists': _check_file_exists,
         'has_headings': _check_has_headings,
         'cmd_zero': _check_cmd_zero,
+        'cmd_exit': _check_cmd_exit,
+        'judge_json': _check_judge_json,
         'yaml_field': _check_yaml_field,
         'json_has': _check_json_has,
     }
@@ -1098,12 +1174,12 @@ def _evaluate_criteria(spec, iid, phase, tiers):
         cid = str(c.get('id') or '')
         desc = str(c.get('desc') or '')
         check = str(c.get('check') or '')
-        tier = str(c.get('tier') or ('slow' if check == 'cmd_zero' else 'fast')).lower()
+        tier = str(c.get('tier') or ('slow' if check in ('cmd_zero', 'cmd_exit', 'judge_json') else 'fast')).lower()
         args = c.get('args') or {}
         item = {'id': cid, 'desc': desc, 'check': check, 'tier': tier, 'blocking': False}
         if tier not in tiers:
             item['result'] = 'not_run'
-            item['evidence'] = '需 --slow（M1 未启用）' if tier == 'slow' else '本层未启用'
+            item['evidence'] = '需 --slow 未启用' if tier == 'slow' else '本层未启用'
             out.append(item)
             continue
         if _uses_artifact(args) and not artifact:
@@ -1174,12 +1250,13 @@ def _control_plane_diff(before, after):
                                else 'removed' if k not in after else 'modified'})
     return {'scanned': True, 'scope': 'control-plane', 'violations': violations}
 
-def _assert_payload(view, iid, ref=''):
+def _assert_payload(view, iid, ref='', tiers=None):
+    tiers = list(tiers or ['fast'])
     explicit = bool(ref)
     step = _select_step(view, ref)
     base = {'iteration_id': iid, 'iteration_status': view['status'],
             'current_phase': view['phase'], 'assert_scope': 'R-control',
-            'assert_tiers': ['fast'], 'blockers': view['blockers'],
+            'assert_tiers': tiers, 'blockers': view['blockers'],
             'recent_events': view['events'][-3:]}
     if step is None:
         base['next'] = None
@@ -1202,7 +1279,7 @@ def _assert_payload(view, iid, ref=''):
     node, spec = _node_view(target_ref, pinned, explicit)
     items = []
     if spec is not None:
-        items, _artifact = _evaluate_criteria(spec, iid, target_ref.split('/', 1)[0], ['fast'])
+        items, _artifact = _evaluate_criteria(spec, iid, target_ref.split('/', 1)[0], tiers)
     base['next'] = {'step_id': step.get('id', ''),
                     'name': step.get('name', ''),
                     'mandatory': step.get('mandatory') == 'true',
@@ -1217,7 +1294,7 @@ def _render_assert_human(out):
     say('ITERATION  %s' % out.get('iteration_id', ''))
     say('STATUS     %s   PHASE %s' % (out.get('iteration_status') or '?',
                                       out.get('current_phase') or '?'))
-    say('SCOPE      R-control (fast)')
+    say('SCOPE      R-control (%s)' % '+'.join(out.get('assert_tiers') or ['fast']))
     nxt = out.get('next')
     if not nxt:
         say('NEXT       -   %s' % out.get('reason', '无可执行步骤'))
@@ -1260,11 +1337,12 @@ def _render_assert_human(out):
     say('EVENTS     最近 %d 条%s' % (len(evs), '（略）' if evs else ''))
 
 
-def cmd_resume_assert(spath, iid, ref='', as_json=False):
+def cmd_resume_assert(spath, iid, ref='', as_json=False, slow=False):
     view = _read_state_view(spath)
     rt_dir = pathlib.Path(spath).parent
     before = _control_plane_snapshot(rt_dir, iid)
-    out = _assert_payload(view, iid, ref)
+    tiers = ['fast', 'slow'] if slow else ['fast']
+    out = _assert_payload(view, iid, ref, tiers=tiers)
     after = _control_plane_snapshot(rt_dir, iid)
     guard = _control_plane_diff(before, after)
     out['write_guard'] = guard
@@ -2415,8 +2493,8 @@ def main():
             say('resume 拒绝：' + bad)
             return 2
         as_json = '--json' in args
-        if '--slow' in args:
-            say('resume --slow 未启用（M1 只做 fast）；已拒绝，未执行任何断言')
+        if '--slow' in args and '--assert' not in args:
+            say('resume --slow 仅与 --assert 同用（只读求值）；已拒绝')
             return 2
         if '--assert' in args and '--pack' in args:
             say('resume 拒绝：--assert 与 --pack 不能同时使用')
@@ -2425,7 +2503,8 @@ def main():
             say('resume 拒绝：--max-lines 仅用于 --pack')
             return 2
         if '--assert' in args:
-            return cmd_resume_assert(spath, iid, ref=opt(args, '--ref', ''), as_json=as_json)
+            return cmd_resume_assert(spath, iid, ref=opt(args, '--ref', ''),
+                                     as_json=as_json, slow=('--slow' in args))
         if '--pack' in args:
             try:
                 max_lines = int(opt(args, '--max-lines', '500'))
@@ -2527,6 +2606,42 @@ def main():
                 if not has_reason:
                     lines.insert(j + 1, '    skip_reason: "' + reason.replace('"', '\\"') + '"')
                 changed.append('phase_steps[{}] {} → skipped'.format(sid, old))
+            new = '\n'.join(lines)
+
+        elif cmd == 'step-na':
+            sid = opt(args, '--id', '')
+            reason = opt(args, '--reason', '')
+            if not sid:
+                say('step-na 需要 --id <step-id>')
+                return 2
+            if not reason:
+                say('step-na 需要 --reason "…"（N/A 步骤必须带理由，见 state-protocol §9.6）')
+                return 2
+            hit = step_entry(lines, sid)
+            if hit is None:
+                say('未找到 step id: ' + sid)
+                return 2
+            j, old = hit
+            end = j + 1
+            while end < len(lines) and end < j + 12 and not lines[end].strip().startswith('- id:'):
+                end += 1
+            esc = reason.replace('\\', '\\\\').replace('"', '\\"')
+            if old == 'not_applicable':
+                m = re.search(r'^\s*reason:\s*"(.*)"\s*$', '\n'.join(lines[j:end]), re.M)
+                if m and m.group(1) == esc:
+                    say('无需变更（幂等：{} 已是 not_applicable 且理由相同）'.format(sid))
+                    return 0
+            lines[j] = re.sub(r'"[^"]*"', '"not_applicable"', lines[j])
+            reason_line = '    reason: "' + esc + '"'
+            replaced = False
+            for k in range(j + 1, end):
+                if re.match(r'\s*(reason|skip_reason|not_applicable_reason):', lines[k]):
+                    lines[k] = reason_line
+                    replaced = True
+                    break
+            if not replaced:
+                lines.insert(j + 1, reason_line)
+            changed.append('phase_steps[{}] {} → not_applicable（reason 已写）'.format(sid, old))
             new = '\n'.join(lines)
 
         elif cmd == 'task-done':
@@ -2754,10 +2869,11 @@ def main():
                     return 2
                 st = parts[2] if len(parts) > 2 and parts[2] else 'pending'
                 md = (parts[3] if len(parts) > 3 and parts[3] else 'true').lower() in ('1', 'true', 'yes', 'y')
+                rs = parts[4] if len(parts) > 4 and parts[4] else ''
                 if st not in ('pending', 'in_progress', 'completed', 'skipped', 'not_applicable'):
                     say('append-steps status 非法: ' + st)
                     return 2
-                entries.append((parts[0], parts[1], st, md))
+                entries.append((parts[0], parts[1], st, md, rs))
             if not entries:
                 say('append-steps 无有效条目')
                 return 2
@@ -2771,11 +2887,13 @@ def main():
                 say('ABORT: step id 已存在: ' + ','.join(dup))
                 return 2
             block = []
-            for sid, name, st, md in entries:
+            for sid, name, st, md, rs in entries:
                 block += ['  - id: "' + sid + '"',
                           '    name: "' + name.replace('"', '\\"') + '"',
                           '    status: "' + st + '"',
                           '    mandatory: ' + ('true' if md else 'false')]
+                if rs:
+                    block.append('    reason: "' + rs.replace('\\', '\\\\').replace('"', '\\"') + '"')
             if not append_list(lines, 'phase_steps', block):
                 say('phase_steps 追加失败')
                 return 2

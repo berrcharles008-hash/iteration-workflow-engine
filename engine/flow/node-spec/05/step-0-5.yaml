@@ -1,0 +1,25 @@
+# Gate 1 必检节点：05 / step-0-5（合规检查 4 条规则集）
+# 判据来源：m2b-gate1-brief.md §5.2
+step_id: step-0-5
+version: 1
+artifact: "{engine}/runtime/{iteration_id}.state.yaml"
+exit_criteria:
+  - id: ec-state
+    desc: 状态文件自洽（validate-state rc=0）
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/validate-state.py \"{artifact}\""
+      timeout_s: 60
+  - id: ec-phase
+    desc: 当前阶段为 05
+    check: yaml_field
+    tier: fast
+    args:
+      path: "{artifact}"
+      key: "current_phase"
+      equals: "05"
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/04-开发任务清单.md"
+    anchor: "待办与风险"
+    max_lines: 30

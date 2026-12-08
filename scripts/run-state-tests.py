@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""state-apply 回归测试（PERF-1 · T1~T47 · ★ FIX-49 v2.4 更新）
+"""state-apply 回归测试（PERF-1 · T1~T51 · ★ FIX-49 v2.4 更新）
 
 用法（从项目根执行）:
   python {IDE}/skills/iteration-workflow/scripts/run-state-tests.py
@@ -56,6 +56,8 @@
   T45 intervention-resolve：同一行回填 resolved_at / human_minutes / resolution
   T46 activity-record：JSONL 追加；state/ACTIVE 哈希不变；无 .lock
   T47 CSV 目录不可写：state 不污染，rc=1，无半条事件
+  T50 step-na：not_applicable+reason / 缺 reason 拒绝 / 同因幂等
+  T51 append-steps 第 5 段 reason：落 reason 行 / 重复 id 拒绝
 
 退出码: 0 = 全部通过；1 = 存在失败。
 """
@@ -358,7 +360,7 @@ def validate_rc():
 
 
 def main():
-    say('=== state-apply 回归测试（T1~T47 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
+    say('=== state-apply 回归测试（T1~T51 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
     if not APPLY.exists():
         say('找不到 state-apply.py')
         return 1
@@ -1232,12 +1234,20 @@ pack_inputs:
         j = {}
     items = {x.get('id'): x for x in ((j.get('next') or {}).get('exit_criteria') or [])}
     slow = items.get('ec-slow') or {}; bad = items.get('ec-bad') or {}
-    rc2, out2 = run(['resume', '--assert', '--slow'])
+    rc2, out2 = run(['resume', '--assert', '--slow', '--json'])
+    try:
+        j2 = json.loads(out2)
+    except Exception:
+        j2 = {}
+    items2 = {x.get('id'): x for x in ((j2.get('next') or {}).get('exit_criteria') or [])}
+    slow2 = items2.get('ec-slow') or {}
     ok = (rc == 0 and slow.get('result') == 'not_run' and 'slow' in (slow.get('evidence') or '')
           and bad.get('result') == 'skipped' and '白名单' in (bad.get('evidence') or '')
-          and rc2 == 2 and '未启用' in out2)
-    check('T36 slow⇒not_run；--slow 拒绝；非白名单⇒skipped（契约 T7/T10）', ok,
-          'rc={}/{} slow={} bad={}'.format(rc, rc2, slow.get('result'), bad.get('result')))
+          and rc2 == 0 and slow2.get('result') in ('pass', 'fail')
+          and 'rc=' in (slow2.get('evidence') or ''))
+    check('T36 slow 默认 not_run；--slow 后求值；非白名单⇒skipped（契约 T7/T10）', ok,
+          'rc={}/{} slow={} slow2={} bad={}'.format(rc, rc2, slow.get('result'),
+                                                    slow2.get('result'), bad.get('result')))
 
     # T37：ref 指向不存在文件 ⇒ missing（契约 T11）
     setup(_node_state('03/step-2-output', 'deadbeef'))
@@ -1468,6 +1478,38 @@ pack_inputs:
     check('T47 CSV 目录不可写（rc=1 / state 不污染 / 无半条事件）', ok,
           'rc={} state_same={} v={} event={}'.format(
               rc, md5(cs) == h0, version_of(cs), 'event: "segment_complete"' in read(cs)))
+
+    # T50：step-na → status=not_applicable + reason；缺 reason 拒绝；同因幂等
+    setup()
+    cs = canon_state()
+    rc_ok, _ = run(['step-na', '--id', 'step-A', '--reason', 'N/A 理由 T50'])
+    t48 = read(cs)
+    v1 = version_of(cs)
+    rc_again, _ = run(['step-na', '--id', 'step-A', '--reason', 'N/A 理由 T50'])
+    v2 = version_of(cs)
+    rc_noreason, _ = run(['step-na', '--id', 'step-A'])
+    ok = (rc_ok == 0 and 'id: "step-A"' in t48
+          and t48.count('reason: "N/A 理由 T50"') == 1
+          and 'status: "not_applicable"' in t48
+          and rc_again == 0 and v1 == v2
+          and rc_noreason == 2)
+    check('T50 step-na（N/A+reason / 缺 reason 拒绝 / 幂等）', ok,
+          'rc={} again={} noreason={} reason_cnt={} status_na={} v={}/{}'.format(
+              rc_ok, rc_again, rc_noreason, t48.count('reason: "N/A 理由 T50"'),
+              'status: "not_applicable"' in t48, v1, v2))
+
+    # T51：append-steps 第 5 段 reason → 落 reason 行；重复 id 拒绝
+    setup()
+    cs = canon_state()
+    rc, _ = run(['append-steps', '--steps', 'step-C|C|not_applicable|true|N/A 理由 T51'])
+    t49 = read(cs)
+    rc_dup, _ = run(['append-steps', '--steps', 'step-C|C|pending|true'])
+    ok = (rc == 0 and 'id: "step-C"' in t49
+          and t49.count('reason: "N/A 理由 T51"') == 1
+          and 'status: "not_applicable"' in t49
+          and rc_dup == 2)
+    check('T51 append-steps reason（第 5 段落盘 / 重复 id 拒绝）', ok,
+          'rc={} reason_cnt={} dup={}'.format(rc, t49.count('reason: "N/A 理由 T51"'), rc_dup))
 
     # 清理夹具：不残留 .lock / owner.json / 临时目录
     shutil.rmtree(TESTROOT, ignore_errors=True)

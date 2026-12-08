@@ -1,0 +1,49 @@
+# Gate 1 必检节点：04 / step-1-task-list
+# 判据来源：m2b-gate1-brief.md §5.1（任务清单生成）
+step_id: step-1-task-list
+version: 1
+artifact: "docs/iterations/{iteration_id}/04-开发任务清单.md"
+exit_criteria:
+  - id: ec-file
+    desc: 任务清单存在且非空
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-anchor
+    desc: 结论摘要 / 任务拆解 / 依赖关系三节齐全
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "## 结论摘要"
+        - "## 1. 任务拆解"
+        - "## 2. 依赖关系"
+      mode: all
+  - id: ec-lint
+    desc: 清单版式自检 ERROR 0
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/doc_lint.py \"{artifact}\""
+      timeout_s: 60
+  - id: ec-rubric
+    desc: 软断言 rubric 存在（独立 judge 依据）
+    check: file_exists
+    tier: fast
+    args:
+      path: "{engine}/engine/flow/node-spec/rubrics/04-step-1-task-list.json"
+  - id: ec-soft-judge
+    desc: 独立 judge 结论为 pass（critical 判负即阻断）
+    check: judge_json
+    tier: slow
+    args:
+      path: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/judge/04-step-1-task-list.json"
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/03-技术方案.md"
+    anchor: "代码改动范围"
+    max_lines: 60
+  - path: "docs/iterations/{iteration_id}/02-需求评审.md"
+    anchor: "最终确认的需求范围"
+    max_lines: 30

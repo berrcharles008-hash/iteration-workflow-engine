@@ -114,6 +114,20 @@ const IDE_DIRS = new Set(['.codebuddy', '.claude', '.cursor', '.codex']);
 const IS_PROJECT_LAYOUT = basename(dirname(HOOK)) === 'hooks'
   && IDE_DIRS.has(basename(dirname(dirname(HOOK))));
 
+// ★ 2026-12-07（2026-12-07-003 回顾行动项 #2）：Codex shim 协议差异告警。
+//   `.codex/hooks/gate-check.mjs` 是 Codex shim：deny 走 permissionDecision + exit 0，
+//   不是 legacy exit 2。未传 `--ide codex` 时套件会按 legacy 断言判成 fail-open（D-1 误判）。
+//   仅提示，不改变量、不改用例、不改退出码。
+const HOOK_IS_CODEX_SHIM = /[\\/]\.codex[\\/]hooks[\\/]/i.test(HOOK);
+if (HOOK_IS_CODEX_SHIM && IDE_ARG !== 'codex') {
+  console.error('');
+  console.error('⚠️  [HOST-MODE] 检测到 Codex shim，但未传 --ide codex。');
+  console.error('    Codex shim 的 deny 协议是 permissionDecision=deny + exit 0（不是 exit 2）。');
+  console.error('    按 legacy 断言会把 deny 判成 fail-open（D-1 误判），并非实现缺陷。');
+  console.error(`    请改用：node scripts/run-gate-tests.mjs --hook "${HOOK}" --ide codex`);
+  console.error('');
+}
+
 // ── 运行时目录 ────────────────────────────────────────
 // 始终隔离（可用 --runtime-dir 或 GATE_TEST_RUNTIME_DIR 覆盖），
 // 因此本脚本不会再改写真实项目的 runtime/ACTIVE。

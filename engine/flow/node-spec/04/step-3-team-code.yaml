@@ -1,0 +1,30 @@
+# Gate 1 必检节点：04 / step-3-team-code
+# 判据来源：m2b-gate1-brief.md §5.1 / §8.2 第 5 步（变更文件 ⊆ 任务清单；checkpoint）
+step_id: step-3-team-code
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/checkpoints/02-04-step-3-team-code/manifest.json"
+exit_criteria:
+  - id: ec-checkpoint
+    desc: 编码后 checkpoint 已落（含变更集）
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-checkpoint-node
+    desc: checkpoint 记录了节点名
+    check: json_has
+    tier: fast
+    args:
+      path: "{artifact}"
+      pointer: "/node"
+  - id: ec-lint
+    desc: 任务清单版式自检 ERROR 0
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/doc_lint.py \"docs/iterations/{iteration_id}/04-开发任务清单.md\""
+      timeout_s: 60
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/04-开发任务清单.md"
+    anchor: "阶段三：前端"
+    max_lines: 40

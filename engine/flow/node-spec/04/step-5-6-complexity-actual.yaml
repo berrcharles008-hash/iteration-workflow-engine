@@ -1,0 +1,30 @@
+# Gate 1 必检节点：04 / step-5-6-complexity-actual
+# 判据来源：m2b-gate1-brief.md §5.1（复杂度实际值回填）
+step_id: step-5-6-complexity-actual
+version: 1
+artifact: "{engine}/runtime/{iteration_id}.state.yaml"
+exit_criteria:
+  - id: ec-state-file
+    desc: 迭代状态文件存在
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-actual
+    desc: complexity_actual 已回填
+    check: yaml_field
+    tier: fast
+    args:
+      path: "{artifact}"
+      key: "complexity_actual"
+  - id: ec-state
+    desc: 回填后 state 校验通过
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/validate-state.py \"{artifact}\""
+      timeout_s: 60
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/04-开发任务清单.md"
+    anchor: "任务拆解"
+    max_lines: 40

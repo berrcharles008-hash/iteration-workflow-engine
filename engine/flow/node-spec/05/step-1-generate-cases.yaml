@@ -1,0 +1,25 @@
+# Gate 1 必检节点：05 / step-1-generate-cases
+# 判据来源：m2b-gate1-brief.md §5.2（用例生成）
+step_id: step-1-generate-cases
+version: 1
+artifact: "docs/iterations/{iteration_id}/05-测试验证报告.md"
+exit_criteria:
+  - id: ec-file
+    desc: 测试报告存在且非空
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-cases
+    desc: 用例清单节存在
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "## 三、用例清单"
+      mode: all
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/03-技术方案.md"
+    anchor: "验收断言"
+    max_lines: 30

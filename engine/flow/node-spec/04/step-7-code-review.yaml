@@ -1,0 +1,33 @@
+# Gate 1 必检节点：04 / step-7-code-review
+# 判据来源：m2b-gate1-brief.md §5.1（代码审查）
+step_id: step-7-code-review
+version: 1
+artifact: "docs/iterations/{iteration_id}/04-代码审查报告.md"
+exit_criteria:
+  - id: ec-file
+    desc: 代码审查报告存在且非空
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-anchor
+    desc: 审查结论与变更清单齐全
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "## 审查结论"
+        - "## 变更清单"
+      mode: all
+  - id: ec-lint
+    desc: 报告版式自检 ERROR 0
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/doc_lint.py \"{artifact}\""
+      timeout_s: 60
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/04-开发任务清单.md"
+    anchor: "验证结果"
+    max_lines: 30

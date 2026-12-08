@@ -1046,6 +1046,8 @@ function write_state_yaml(iteration_id, new_content):
 |------|------|
 | `summary --text "…"` | `last_session_summary` + `last_updated` |
 | `step-complete --id <id>` / `step-skip --id <id> --reason "…"` | `phase_steps[]` 状态跃迁 |
+| `append-steps --steps "id\|name\|status\|mandatory[\|reason];…"` | `phase_steps` 块末追加；第 5 段可选 = N/A 理由（写 `reason:`），与下方「N/A 须带 reason」对齐 |
+| `step-na --id <id> --reason "…"` | 既有步骤置 `status=not_applicable` 并写入/覆盖 `reason:`（不可重 append 时的修复通道；缺 reason 即拒绝） |
 | `task-done [--id <id>]` | `tasks_completed+1` + 从 `tasks_pending` 移除 |
 | `phase-advance --to <NN> --confirm-by <qq#N\|ide\|handoff\|bypass> [--quote "…"] [--gate-result …]` | 旧阶段入 `phase_history` + `current_phase` 推进 + `phase_confirm`（**缺 confirm 参数 ⇒ 拒绝**；`by=ide` 时 `--quote` 必填） |
 | `blocker-add/rm` · `defect-add/close` | `blockers[]` / `defects[]` |

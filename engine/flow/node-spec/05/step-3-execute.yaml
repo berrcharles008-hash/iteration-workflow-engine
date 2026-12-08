@@ -1,0 +1,27 @@
+# Gate 1 必检节点：05 / step-3-execute
+# 判据来源：m2b-gate1-brief.md §5.2（用例执行）
+step_id: step-3-execute
+version: 1
+artifact: "docs/iterations/{iteration_id}/05-测试验证报告.md"
+exit_criteria:
+  - id: ec-pass-rate
+    desc: 通过率节与缺陷记录节齐全
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "## 四、通过率"
+        - "## 五、缺陷记录"
+      mode: all
+  - id: ec-lint
+    desc: 报告版式自检 ERROR 0
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/doc_lint.py \"{artifact}\""
+      timeout_s: 60
+pack_inputs:
+  - path: "{artifact}"
+    anchor: "用例清单"
+    max_lines: 60

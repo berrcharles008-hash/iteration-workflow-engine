@@ -1,0 +1,47 @@
+{
+  "rubric_id": "RB-04-step-1-task-list",
+  "version": 1,
+  "node": "04/step-1-task-list",
+  "purpose": "软断言：任务清单是否可执行（与 03 方案一致、无遗漏、无可歧义条目）",
+  "inputs": [
+    "docs/iterations/{iteration_id}/04-开发任务清单.md",
+    "docs/iterations/{iteration_id}/03-技术方案.md"
+  ],
+  "dimensions": [
+    {
+      "id": "d1-coverage",
+      "desc": "03 §3 改动范围表中每个文件都有对应任务",
+      "weight": 3,
+      "critical": true
+    },
+    {
+      "id": "d2-anchor",
+      "desc": "任务给出符号级落点（文件 + 方法/键），不是泛描述",
+      "weight": 2,
+      "critical": false
+    },
+    {
+      "id": "d3-verify",
+      "desc": "每个代码任务都有可验证判据（断言/命令/观察点）",
+      "weight": 2,
+      "critical": true
+    },
+    {
+      "id": "d4-boundary",
+      "desc": "明确列出「明确不动」的文件或边界",
+      "weight": 1,
+      "critical": false
+    }
+  ],
+  "verdict_rule": "任一 critical 维度判负 ⇒ critical=true 且 verdict=fail；否则按总分（加权）≥70% 为 pass",
+  "output_schema": {
+    "node": "04/step-1-task-list",
+    "verdict": "pass | fail",
+    "critical": "boolean",
+    "scores": { "d1-coverage": 0, "d2-anchor": 0, "d3-verify": 0, "d4-boundary": 0 },
+    "reason": "一句话结论",
+    "evidence": ["file:section", "..."],
+    "judged_at": "YYYY-MM-DDTHH:MM"
+  },
+  "independence": "judge 不得是产出该清单的同一轮上下文；独立会话/独立 Agent 产出，写入 judge 输出文件"
+}

@@ -23,7 +23,7 @@ except ImportError:
 SELF = pathlib.Path(__file__).resolve()
 DEFAULT_ROOT = SELF.parents[1]
 NODE_SPEC_RE = re.compile(r'^(0[1-7])/([A-Za-z0-9][A-Za-z0-9._-]*)$')
-CHECKS = ('file_exists', 'has_headings', 'cmd_zero', 'yaml_field', 'json_has')
+CHECKS = ('file_exists', 'has_headings', 'cmd_zero', 'cmd_exit', 'judge_json', 'yaml_field', 'json_has')
 FAST_CMD_SCRIPTS = (
     'doc_lint.py', 'validate-state.py', 'validate-artifacts.py',
     'check-03-page-tables.py', 'check-05-render-list.py', 'check-s1-anchors.py',

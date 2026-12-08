@@ -1,0 +1,33 @@
+# Gate 1 必检节点：04 / step-1-5-review
+# 判据来源：m2b-gate1-brief.md §5.1（任务清单自审）
+step_id: step-1-5-review
+version: 1
+artifact: "docs/iterations/{iteration_id}/04-开发任务清单.md"
+exit_criteria:
+  - id: ec-file
+    desc: 任务清单存在（审查对象）
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-anchor
+    desc: 拆解表与验证节齐全（审查落点）
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "## 1. 任务拆解"
+        - "## 3. 验证结果"
+      mode: all
+  - id: ec-lint
+    desc: 清单版式自检 ERROR 0
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/doc_lint.py \"{artifact}\""
+      timeout_s: 60
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/03-技术方案.md"
+    anchor: "代码改动范围"
+    max_lines: 60

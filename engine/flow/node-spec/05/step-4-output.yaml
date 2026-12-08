@@ -1,0 +1,47 @@
+# Gate 1 必检节点：05 / step-4-output
+# 判据来源：m2b-gate1-brief.md §5.2（测试报告产出）
+step_id: step-4-output
+version: 1
+artifact: "docs/iterations/{iteration_id}/05-测试验证报告.md"
+exit_criteria:
+  - id: ec-conclusion
+    desc: 测试结论节存在
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "## 八、测试结论"
+      mode: all
+  - id: ec-ac-refs
+    desc: 报告引用了 AC 编号（D14/D15 口径）
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "AC-1"
+      mode: any
+  - id: ec-lint
+    desc: 报告版式自检 ERROR 0
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/doc_lint.py \"{artifact}\""
+      timeout_s: 60
+  - id: ec-rubric
+    desc: 软断言 rubric 存在（独立 judge 依据）
+    check: file_exists
+    tier: fast
+    args:
+      path: "{engine}/engine/flow/node-spec/rubrics/05-step-4-output.json"
+  - id: ec-soft-judge
+    desc: 独立 judge 结论为 pass（critical 判负即阻断）
+    check: judge_json
+    tier: slow
+    args:
+      path: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/judge/05-step-4-output.json"
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/05-测试验证报告.md"
+    anchor: "通过率"
+    max_lines: 40

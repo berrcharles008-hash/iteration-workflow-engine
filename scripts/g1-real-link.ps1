@@ -1,0 +1,156 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+  M2b Gate 1 真链路节点：拉起/复用 8080 + 6337，真调只读 API，落 05-real-link.json。
+.DESCRIPTION
+  与首版的差异（#95）：**不再一次性调用 host-manager start/ready**，改为
+  ① status 探测 → ② 仅对未就绪端口单独 start（各自硬超时 + 独立日志）→ ③ api-verify 真调。
+  每步落 `05-real-link.stage.log` 时间戳；超时即写 reachable=false 并 rc=2，不再无限等待。
+.PARAMETER IterationId  迭代 ID（缺省读 <skill>/runtime/ACTIVE 第 1 行）。
+.PARAMETER FrontendTimeoutSec  8080 冷启动上限（默认 240：实测编译 57s + 余量）。
+.PARAMETER ApiTimeoutSec      6337 起停与 api-verify 上限（默认 120）。
+#>
+[CmdletBinding()]
+param(
+    [string]$IterationId = '',
+    [int]$FrontendTimeoutSec = 240,
+    [int]$ApiTimeoutSec = 120
+)
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+
+$SkillRoot   = Split-Path -Parent $PSScriptRoot
+$ProjectRoot = Split-Path -Parent (Split-Path -Parent $SkillRoot)
+$Scripts     = $PSScriptRoot
+$HostMgr     = Join-Path $Scripts 'host-manager.ps1'
+$ApiVerify   = Join-Path $Scripts 'api-verify.ps1'
+
+if (-not $IterationId) {
+    $active = Join-Path $SkillRoot 'runtime\ACTIVE'
+    if (Test-Path -LiteralPath $active) {
+        $IterationId = (Get-Content -LiteralPath $active -Encoding UTF8 -TotalCount 1).Trim()
+    }
+}
+if (-not $IterationId) { $IterationId = 'UNKNOWN' }
+
+$outDir = Join-Path $SkillRoot ('runtime\m2b-gate1\runs\' + $IterationId + '\logs')
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$outFile  = Join-Path $outDir '05-real-link.json'
+$stageLog = Join-Path $outDir '05-real-link.stage.log'
+$tmpDir   = Join-Path $outDir 'tmp'
+New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+
+function Stage([string]$msg) {
+    $line = '[' + (Get-Date).ToString('HH:mm:ss') + '] ' + $msg
+    [System.IO.File]::AppendAllText($stageLog, $line + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host $line
+}
+
+function Invoke-WithTimeout([string]$exe, [string[]]$argv, [int]$timeoutSec, [string]$tag) {
+    # ★ Start-Process -PassThru 在带重定向时可能拿不到 ExitCode（实测 null）；
+    #   改用 System.Diagnostics.Process + 同步读取，ExitCode 可靠。
+    $so = Join-Path $tmpDir ($tag + '.out.txt')
+    $se = Join-Path $tmpDir ($tag + '.err.txt')
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $quoted = foreach ($a in $argv) { '"' + ([string]$a).Replace('"', '\"') + '"' }
+    $psi.Arguments = ($quoted -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $exited = $proc.WaitForExit($timeoutSec * 1000)
+    if (-not $exited) {
+        try { $proc.Kill() } catch {}
+        [System.IO.File]::WriteAllText($so, '', (New-Object System.Text.UTF8Encoding($false)))
+        return @{ rc = 124; out = ''; timed_out = $true }
+    }
+    $out = $outTask.Result
+    $err = $errTask.Result
+    [System.IO.File]::WriteAllText($so, [string]$out, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($se, [string]$err, (New-Object System.Text.UTF8Encoding($false)))
+    return @{ rc = $proc.ExitCode; out = [string]$out; timed_out = $false }
+}
+
+function Get-Hosts {
+    $r = Invoke-WithTimeout 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HostMgr,
+        'status', '-ProjectRoot', $ProjectRoot, '-Json') 60 'status'
+    try { return ($r.out | ConvertFrom-Json) } catch { return $null }
+}
+
+function Test-Port([object]$h, [int]$port) {
+    if (-not $h) { return $false }
+    $hit = @($h.hosts) | Where-Object { [int]$_.port -eq $port } | Select-Object -First 1
+    return [bool]($hit -and $hit.listening -and $hit.healthy)
+}
+
+function Write-Result([bool]$reachable, $hosts, [int]$apiRc, [string]$evidence, [string]$note) {
+    $obj = [ordered]@{
+        iteration_id = $IterationId
+        reachable    = $reachable
+        hosts        = $hosts
+        api_rc       = $apiRc
+        evidence_dir = $evidence
+        note         = $note
+        at           = (Get-Date).ToString('yyyy-MM-ddTHH:mm')
+    }
+    [System.IO.File]::WriteAllText($outFile, ($obj | ConvertTo-Json -Depth 6),
+        (New-Object System.Text.UTF8Encoding($false)))
+    Write-Output ($obj | ConvertTo-Json -Depth 6)
+}
+
+$hosts = @{ frontend_8080 = $false; api_6337 = $false }
+
+# ① 现状探测
+Stage 'stage=probe'
+$h = Get-Hosts
+$hosts.frontend_8080 = Test-Port $h 8080
+$hosts.api_6337 = Test-Port $h 6337
+Stage ("probe 8080={0} 6337={1}" -f $hosts.frontend_8080, $hosts.api_6337)
+
+# ② 只对未就绪端口单独 start（各自硬超时）
+if (-not $hosts.frontend_8080) {
+    Stage ("stage=start-8080 timeout={0}s" -f $FrontendTimeoutSec)
+    $r = Invoke-WithTimeout 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HostMgr,
+        'start', '-ProjectRoot', $ProjectRoot, '-Port', '8080', '-FrontendTimeoutSec', [string]$FrontendTimeoutSec, '-Json') ($FrontendTimeoutSec + 30) 'start8080'
+    Stage ("start-8080 rc={0} timed_out={1}" -f $r.rc, $r.timed_out)
+}
+if (-not $hosts.api_6337) {
+    Stage ("stage=start-6337 timeout={0}s" -f $ApiTimeoutSec)
+    $r = Invoke-WithTimeout 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HostMgr,
+        'start', '-ProjectRoot', $ProjectRoot, '-Port', '6337', '-ApiTimeoutSec', [string]$ApiTimeoutSec, '-Json') ($ApiTimeoutSec + 30) 'start6337'
+    Stage ("start-6337 rc={0} timed_out={1}" -f $r.rc, $r.timed_out)
+}
+
+$h = Get-Hosts
+$hosts.frontend_8080 = Test-Port $h 8080
+$hosts.api_6337 = Test-Port $h 6337
+Stage ("after-start 8080={0} 6337={1}" -f $hosts.frontend_8080, $hosts.api_6337)
+
+if (-not $hosts.frontend_8080 -and -not $hosts.api_6337) {
+    Write-Result $false $hosts -1 '' '8080 与 6337 均不可达（见 stage.log）'
+    exit 2
+}
+
+# ③ 真调只读 API（不 dry-run；宿主已就绪，api-verify 不再管宿主）
+Stage ("stage=api-verify timeout={0}s" -f $ApiTimeoutSec)
+$ev = ''
+$apiRc = 1
+if (-not $hosts.api_6337) {
+    Stage 'api-verify skipped: 6337 未就绪'
+} else {
+    $r = Invoke-WithTimeout 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ApiVerify,
+        '-Port', '6337', '-Repeat', '1', '-NoHostManage') $ApiTimeoutSec 'apiverify'
+    $apiRc = $r.rc
+    $line = ($r.out -split "`n") | Where-Object { $_ -match 'api-verify|m2a-evidence' } | Select-Object -Last 1
+    if ($line) { $ev = ([string]$line).Trim() }
+    Stage ("api-verify rc={0} timed_out={1} evidence={2}" -f $apiRc, $r.timed_out, $ev)
+}
+
+$reachable = ($hosts.api_6337 -and $apiRc -eq 0)
+Write-Result $reachable $hosts $apiRc $ev ''
+Stage ("stage=done reachable={0}" -f $reachable)
+if ($reachable) { exit 0 } else { exit 2 }

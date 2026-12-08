@@ -1,0 +1,47 @@
+{
+  "rubric_id": "RB-05-step-4-output",
+  "version": 1,
+  "node": "05/step-4-output",
+  "purpose": "软断言：测试报告是否支撑「通过」结论（用例↔AC 对应、失败如实、遗留有落点）",
+  "inputs": [
+    "docs/iterations/{iteration_id}/05-测试验证报告.md",
+    "docs/iterations/{iteration_id}/03-技术方案.md"
+  ],
+  "dimensions": [
+    {
+      "id": "d1-ac-map",
+      "desc": "03 §5 每个 AC 都有用例或显式说明未覆盖原因",
+      "weight": 3,
+      "critical": true
+    },
+    {
+      "id": "d2-evidence",
+      "desc": "通过结论有证据（命令/截图/接口返回/日志）而非口头",
+      "weight": 3,
+      "critical": true
+    },
+    {
+      "id": "d3-failure",
+      "desc": "失败/跳过用例如实列出并给处置或转遗留",
+      "weight": 2,
+      "critical": false
+    },
+    {
+      "id": "d4-readonly",
+      "desc": "只读边界类断言有「无写库/无新增文件」证据",
+      "weight": 1,
+      "critical": false
+    }
+  ],
+  "verdict_rule": "任一 critical 维度判负 ⇒ critical=true 且 verdict=fail；否则按总分（加权）≥70% 为 pass",
+  "output_schema": {
+    "node": "05/step-4-output",
+    "verdict": "pass | fail",
+    "critical": "boolean",
+    "scores": { "d1-ac-map": 0, "d2-evidence": 0, "d3-failure": 0, "d4-readonly": 0 },
+    "reason": "一句话结论",
+    "evidence": ["file:section", "..."],
+    "judged_at": "YYYY-MM-DDTHH:MM"
+  },
+  "independence": "judge 不得是产出该报告的同一轮上下文；独立会话/独立 Agent 产出，写入 judge 输出文件"
+}

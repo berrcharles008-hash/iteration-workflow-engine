@@ -1,0 +1,38 @@
+# Gate 1 必检节点：05 / step-3-5-real-link
+# 判据来源：m2b-gate1-brief.md §5.2 / §8.2 第 9 步（真链路，不 dry-run）
+# 证据：runtime/m2b-gate1/runs/<迭代ID>/logs/05-real-link.json
+step_id: step-3-5-real-link
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/05-real-link.json"
+exit_criteria:
+  - id: ec-link-file
+    desc: 真链路结果文件存在
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-link-reachable
+    desc: 页面/端点可达结论为 true
+    check: json_has
+    tier: fast
+    args:
+      path: "{artifact}"
+      pointer: "/reachable"
+  - id: ec-link-not-dry
+    desc: 非 dry_run（真调，不做冻结样本回放）
+    check: json_has
+    tier: fast
+    args:
+      path: "{artifact}"
+      pointer: "/hosts"
+  - id: ec-link-run
+    desc: host-manager 拉起/复用 8080+6337 并真调只读 API（slow 层）
+    check: cmd_exit
+    tier: slow
+    args:
+      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/g1-real-link.ps1 -IterationId {iteration_id}"
+      timeout_s: 900
+pack_inputs:
+  - path: "{artifact}"
+    anchor: null
+    max_lines: 40
