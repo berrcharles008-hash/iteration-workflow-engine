@@ -26,11 +26,11 @@ exit_criteria:
       path: "{artifact}"
       pointer: "/hosts"
   - id: ec-link-run
-    desc: host-manager 拉起/复用 8080+6337 并真调只读 API（slow 层）
+    desc: host-manager 拉起/复用 8080+6337 并真调只读 API（slow 层；用例由迭代侧 case json 指定）
     check: cmd_exit
     tier: slow
     args:
-      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/g1-real-link.ps1 -IterationId {iteration_id}"
+      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/g1-real-link.ps1 -IterationId {iteration_id} -Case fieldmap-list-readonly -CaseJson \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/real-link-case.json\""
       timeout_s: 900
 pack_inputs:
   - path: "{artifact}"

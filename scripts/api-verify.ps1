@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   M2a case driver + assertions + evidence capture (brief Step 2 / measure 2).
 .DESCRIPTION
@@ -24,7 +24,8 @@ param(
     [int]$Repeat = 1,
     [switch]$AllowWrite,
     [switch]$NoHostManage,
-    [string]$Case = 'PagedListDto-readonly'
+    [string]$Case = 'PagedListDto-readonly',
+    [string]$CaseJson = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -45,6 +46,35 @@ $Cases['PagedListDto-readonly'] = @{
     ContentType = 'application/x-www-form-urlencoded'
     Body        = 'query={}'
     IsWrite     = $false
+}
+# Gate 2：字段映射只读面（REQ-004-B 只读切片）。真实路由由 04 期方案确认，
+# 故实际路径从 -CaseJson 指定的迭代侧文件注入，避免改脚本（引擎 patch 会让 Gate 失格）。
+$Cases['fieldmap-list-readonly'] = @{
+    Method      = 'POST'
+    Path        = '/sj_web_app/webapi/ecicsyncfieldmapping/PagedListDto'
+    ContentType = 'application/x-www-form-urlencoded'
+    Body        = 'query={}'
+    IsWrite     = $false
+}
+
+if ($CaseJson) {
+    if (-not (Test-Path -LiteralPath $CaseJson)) {
+        Write-Host "[api-verify] case json 不存在: $CaseJson"
+        exit 1
+    }
+    $ext = Get-Content -LiteralPath $CaseJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    $ct = 'application/x-www-form-urlencoded'
+    if ($ext.ContentType) { $ct = [string]$ext.ContentType }
+    $bd = 'query={}'
+    if ($null -ne $ext.Body) { $bd = [string]$ext.Body }
+    $Cases[$Case] = @{
+        Method      = [string]$ext.Method
+        Path        = [string]$ext.Path
+        ContentType = $ct
+        Body        = $bd
+        IsWrite     = [bool]$ext.IsWrite
+    }
+    Write-Host ("[api-verify] case '{0}' overridden by {1} -> {2}" -f $Case, $CaseJson, $Cases[$Case].Path)
 }
 
 function Write-Evidence([string]$dir, [string]$file, [string]$content) {

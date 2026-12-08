@@ -1,0 +1,32 @@
+# Gate 2 必检节点：04 / step-1-5x-cross-review
+# 判据来源：m2b-gate2-brief.md §5.1 / §5.3（🟡 及以上复杂度触发交叉审查）
+# 证据：runtime/m2b-gate1/runs/<迭代ID>/review/cross-review.json
+step_id: step-1-5x-cross-review
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/review/cross-review.json"
+exit_criteria:
+  - id: ec-file
+    desc: 交叉审查记录存在
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-verdict
+    desc: 审查结论为 pass（非 pass 即须回改任务清单）
+    check: yaml_field
+    tier: fast
+    args:
+      path: "{artifact}"
+      key: "verdict"
+      equals: "pass"
+  - id: ec-targets
+    desc: 记录了审查对象清单（不得空审）
+    check: json_has
+    tier: fast
+    args:
+      path: "{artifact}"
+      pointer: "/targets"
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/04-开发任务清单.md"
+    anchor: "任务拆解"
+    max_lines: 40

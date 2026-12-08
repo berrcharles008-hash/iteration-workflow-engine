@@ -1,0 +1,27 @@
+# Gate 2 必检节点：05 / step-0-6-backend-sql-smoke
+# 判据来源：m2b-gate2-brief.md §5.2 / §5.3（后端冒烟：新构建产物可加载 + 宿主就绪）
+# 证据：runtime/m2b-gate1/runs/<迭代ID>/logs/04-build.json（构建摘要）+ api-host 就绪探测
+# 口径：本样本无 SQL 变更，故不做 SQL 冒烟；只验「编译产物可加载 + 6337 通道就绪」
+step_id: step-0-6-backend-sql-smoke
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-build.json"
+exit_criteria:
+  - id: ec-build-rc
+    desc: 后端构建摘要 rc = 0（冒烟对象是本次构建产物）
+    check: yaml_field
+    tier: fast
+    args:
+      path: "{artifact}"
+      key: "rc"
+      equals: "0"
+  - id: ec-host-ready
+    desc: 6337 API 通道 ready（起或复用，不 dry-run）
+    check: cmd_exit
+    tier: slow
+    args:
+      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/api-host.ps1 ready -Port 6337"
+      timeout_s: 300
+pack_inputs:
+  - path: "{artifact}"
+    anchor: null
+    max_lines: 30

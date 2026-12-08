@@ -14,7 +14,9 @@
 param(
     [string]$IterationId = '',
     [int]$FrontendTimeoutSec = 240,
-    [int]$ApiTimeoutSec = 120
+    [int]$ApiTimeoutSec = 120,
+    [string]$Case = '',
+    [string]$CaseJson = ''
 )
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -142,8 +144,11 @@ $apiRc = 1
 if (-not $hosts.api_6337) {
     Stage 'api-verify skipped: 6337 未就绪'
 } else {
-    $r = Invoke-WithTimeout 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ApiVerify,
-        '-Port', '6337', '-Repeat', '1', '-NoHostManage') $ApiTimeoutSec 'apiverify'
+    $verifyArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ApiVerify,
+        '-Port', '6337', '-Repeat', '1', '-NoHostManage')
+    if ($Case) { $verifyArgs += @('-Case', $Case) }
+    if ($CaseJson) { $verifyArgs += @('-CaseJson', $CaseJson) }
+    $r = Invoke-WithTimeout 'powershell' $verifyArgs $ApiTimeoutSec 'apiverify'
     $apiRc = $r.rc
     $line = ($r.out -split "`n") | Where-Object { $_ -match 'api-verify|m2a-evidence' } | Select-Object -Last 1
     if ($line) { $ev = ([string]$line).Trim() }

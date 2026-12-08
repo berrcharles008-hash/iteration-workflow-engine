@@ -1,0 +1,33 @@
+# Gate 2 必检节点：04 / step-4-csproj
+# 判据来源：m2b-gate2-brief.md §5.1 / §5.3（新增 .cs 必须登记进 .csproj）
+# 证据：runtime/m2b-gate1/runs/<迭代ID>/logs/04-csproj-check.json
+# 口径：按 checkpoint manifest 的变更集查（全树已有 7 个历史孤儿文件，不计入本轮）
+step_id: step-4-csproj
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-csproj-check.json"
+exit_criteria:
+  - id: ec-check
+    desc: 变更集内 .cs 全部被某个 .csproj 引用（rc=0）
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/check-csproj-include.py --sln-dir back-end/EmergencyCriticalIllnessCenter --manifest \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/checkpoints/04-step-3-team-code/manifest.json\" --project-root . --json-out \"{artifact}\""
+      timeout_s: 120
+  - id: ec-file
+    desc: 检查结果文件存在
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-missing
+    desc: missing_count = 0
+    check: yaml_field
+    tier: fast
+    args:
+      path: "{artifact}"
+      key: "missing_count"
+      equals: "0"
+pack_inputs:
+  - path: "{artifact}"
+    anchor: null
+    max_lines: 30

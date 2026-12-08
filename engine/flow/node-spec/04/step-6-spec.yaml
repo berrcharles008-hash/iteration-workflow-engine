@@ -1,0 +1,35 @@
+# Gate 2 必检节点：04 / step-6-spec
+# 判据来源：m2b-gate2-brief.md §5.1 / §5.3（ADDED 文件登记与 spec 覆盖）
+# 证据：04 开发任务清单「新增文件」节 + 04-csproj-check.json
+step_id: step-6-spec
+version: 1
+artifact: "docs/iterations/{iteration_id}/04-开发任务清单.md"
+exit_criteria:
+  - id: ec-added-section
+    desc: 任务清单含「新增文件」登记节
+    check: has_headings
+    tier: fast
+    args:
+      path: "{artifact}"
+      headings:
+        - "新增文件"
+      mode: any
+  - id: ec-lint
+    desc: 任务清单版式自检 ERROR 0
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/doc_lint.py \"{artifact}\""
+      timeout_s: 60
+  - id: ec-csproj-clean
+    desc: 新增 .cs 均已登记（沿用 04-step-4-csproj 的结果，missing_count=0）
+    check: yaml_field
+    tier: fast
+    args:
+      path: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-csproj-check.json"
+      key: "missing_count"
+      equals: "0"
+pack_inputs:
+  - path: "{artifact}"
+    anchor: "新增文件"
+    max_lines: 40

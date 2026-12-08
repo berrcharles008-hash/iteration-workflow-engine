@@ -796,6 +796,8 @@ NODE_SPEC_RE = re.compile(r'^(0[1-7])/([A-Za-z0-9][A-Za-z0-9._-]*)$')
 FAST_CMD_SCRIPTS = (
     'doc_lint.py', 'validate-state.py', 'validate-artifacts.py',
     'check-03-page-tables.py', 'check-05-render-list.py', 'check-s1-anchors.py',
+    # Gate 2（2026-12-08）：后端 .cs 是否全部登记进 .csproj（复用 cmd_zero 白名单机制）
+    'check-csproj-include.py',
 )
 RESUME_FLAGS = ('--json', '--assert', '--pack', '--slow', '--max-lines', '--ref')
 

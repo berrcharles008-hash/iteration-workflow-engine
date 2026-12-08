@@ -27,6 +27,8 @@ CHECKS = ('file_exists', 'has_headings', 'cmd_zero', 'cmd_exit', 'judge_json', '
 FAST_CMD_SCRIPTS = (
     'doc_lint.py', 'validate-state.py', 'validate-artifacts.py',
     'check-03-page-tables.py', 'check-05-render-list.py', 'check-s1-anchors.py',
+    # Gate 2（2026-12-08）：与 state-apply.py 的 FAST_CMD_SCRIPTS 保持同一清单
+    'check-csproj-include.py',
 )
 TOP_KEYS = ('step_id', 'version', 'artifact', 'exit_criteria', 'pack_inputs')
 

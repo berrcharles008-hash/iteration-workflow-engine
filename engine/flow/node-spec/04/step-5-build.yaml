@@ -1,0 +1,33 @@
+# Gate 2 必检节点：04 / step-5-build
+# 判据来源：m2b-gate2-brief.md §5.1 / §5.3（后端编译，slow 层）
+# 证据：runtime/m2b-gate1/runs/<迭代ID>/logs/04-build.json + 04-build.log
+# 口径：msbuild 由 scripts/cs-build.ps1 用 vswhere 解析（本机 msbuild 不在 PATH）
+step_id: step-5-build
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-build.json"
+exit_criteria:
+  - id: ec-build
+    desc: .Web.sln 构建 rc=0（slow 层，构建产物写后校验）
+    check: cmd_exit
+    tier: slow
+    args:
+      cmd: "powershell -NoProfile -ExecutionPolicy Bypass -File {engine}/scripts/cs-build.ps1 -Sln back-end/EmergencyCriticalIllnessCenter/SJ.ECIC.CriticalIllnessCenter.Web.sln -Json \"{artifact}\" -Log \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-build.log\""
+      timeout_s: 1800
+  - id: ec-file
+    desc: 构建摘要存在
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-rc
+    desc: 构建摘要 rc = 0
+    check: yaml_field
+    tier: fast
+    args:
+      path: "{artifact}"
+      key: "rc"
+      equals: "0"
+pack_inputs:
+  - path: "{artifact}"
+    anchor: null
+    max_lines: 30
