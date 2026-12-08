@@ -97,7 +97,8 @@
   → 失败回滚(本侧 state + ACTIVE) → 自留痕(write-claims.jsonl + gate-audit.log STATE_APPLY) → 释放锁
 
 ★ FIX-49（2026-10-15 实施 · 四件套 v2.4 · 用户裁定 R1/R9）:
-  canonical = **当前宿主侧**（CodeBuddy → .codebuddy；Claude Code → .claude；Codex → .codex），
+  canonical = **当前宿主侧**（CodeBuddy → .codebuddy；Claude Code → .claude；Codex → .codex；
+  deepai-code → .agents），
   宿主身份四级解析
   （STATE_APPLY_SIDE[仅测试/演练] > GATE_HOST_IDE[shim 注入] > *_PROJECT_DIR env > 脚本自身位置）；
   解析失败 = **fail-closed（rc=2）**，不做"猜一侧"兜底（R1）。
@@ -159,7 +160,7 @@ ALLOWED_CONFIRM_BY = ('qq#', 'ide', 'handoff', 'bypass')
 #     ③ quote 点名 ask#N / 答案#N / qq#N，而该答案文件 allowed=false ⇒ 拒绝（无授权答复不能充当确认来源）。
 #   ★ 不收紧 ALLOWED_CONFIRM_BY：`by:"ide"` = 用户在本会话直接发言，是最主要的合法路径
 #     （state-protocol §3.3；run-state-tests T6 断言其 rc=0），移除会逼出 bypass 滥用。
-HOST_SIDES = ('codebuddy', 'claude', 'codex')
+HOST_SIDES = ('codebuddy', 'claude', 'codex', 'agents')
 ANSWER_SIDES = HOST_SIDES
 QUOTE_META_RE = re.compile(r'(answer[A-Za-z]*\s*=|\ballowed\s*=|answerKind)', re.I)
 QUOTE_ASK_RE = re.compile(r'(?:ask\s*#|答案\s*#|qq\s*#)\s*(\d+)', re.I)
@@ -227,6 +228,9 @@ def norm_ide(v):
     s = (v or '').strip().lstrip('.').lower()
     if s in ('codex-cli', 'openai-codex'):
         return 'codex'
+    # ★ 2026-12-08（方案 D）：deepai-code 宿主目录 = `.agents`
+    if s in ('deepai-code', 'deepai'):
+        return 'agents'
     return s if s in HOST_SIDES else ''
 
 
@@ -236,7 +240,7 @@ def resolve_side():
     ① `STATE_APPLY_SIDE` —— 测试/演练显式口（★ R44 加固：须与 `GATE_TEST_SANDBOX=1` 或
        `STATE_APPLY_ROOT` 同现才生效；否则**忽略并告警**，防生产环境残留变量静默改写 canonical）
     ② `GATE_HOST_IDE` —— hook shim 注入（shim 位置 = 宿主位置）
-    ③ 环境变量 `CODEBUDDY_PROJECT_DIR` > `CLAUDE_PROJECT_DIR` > `CODEX_PROJECT_DIR`
+    ③ 环境变量 `CODEBUDDY_PROJECT_DIR` > `CLAUDE_PROJECT_DIR` > `CODEX_PROJECT_DIR` > `AGENTS_PROJECT_DIR`
     ④ 脚本自身位置（…/<IDE>/skills/iteration-workflow/scripts/state-apply.py → parents[3]）
     """
     explicit = norm_ide(os.environ.get('STATE_APPLY_SIDE'))
@@ -254,6 +258,9 @@ def resolve_side():
         return 'claude'
     if os.environ.get('CODEX_PROJECT_DIR'):
         return 'codex'
+    # ★ 2026-12-08（方案 D）：`.agents` 侧（优先级最低，不改变既有三宿主判定顺序）
+    if os.environ.get('AGENTS_PROJECT_DIR'):
+        return 'agents'
     try:
         return norm_ide(SELF.parents[3].name)      # 片1 2a 已核：parents[3] = <IDE> 目录
     except Exception:

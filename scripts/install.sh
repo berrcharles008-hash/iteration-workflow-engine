@@ -63,11 +63,13 @@ done
 detect_ide() {
     if [ -n "$IDE" ]; then echo "$IDE"; return; fi
 
-    local has_claude=false has_codebuddy=false has_cursor=false has_codex=false
+    local has_claude=false has_codebuddy=false has_cursor=false has_codex=false has_agents=false
     [ -d ".claude" ]    && has_claude=true
     [ -d ".codebuddy" ] && has_codebuddy=true
     ([ -d ".cursor" ] || [ -f ~/.cursor/hooks.json ]) && has_cursor=true
     ([ -d ".codex" ] || [ -f ".codex/config.toml" ] || command -v codex &>/dev/null) && has_codex=true
+    # ★ 2026-12-08（方案 D）：deepai-code 宿主（`.agents`）—— 优先级最低，不改变既有探测顺序
+    [ -d ".agents" ] && has_agents=true
 
     if $has_codebuddy && $has_claude && [ "$FORCE" != true ]; then
         echo "❌ 检测到 .codebuddy 与 .claude 双目录并存（未显式指定目标侧）——" >&2
@@ -82,6 +84,7 @@ detect_ide() {
     if $has_claude; then echo "claude-code"; return; fi
     if $has_cursor; then echo "cursor"; return; fi
     if $has_codex; then echo "codex"; return; fi
+    if $has_agents; then echo "agents"; return; fi
     echo "generic"
 }
 
@@ -105,6 +108,11 @@ case $DETECTED_IDE in
     codex)
         SKILL_TARGET=".codex/skills/iteration-workflow"
         HOOK_TARGET=".codex/hooks"
+        ;;
+    agents)
+        # ★ 2026-12-08（方案 D）：deepai-code 宿主；Hook 配置由宿主侧提供（本脚本只落文件）
+        SKILL_TARGET=".agents/skills/iteration-workflow"
+        HOOK_TARGET=".agents/hooks"
         ;;
     generic)
         SKILL_TARGET="./output/skills/iteration-workflow"
@@ -249,7 +257,7 @@ case $DETECTED_IDE in
         cp "$ENGINE_DIR/adapters/generic/README.md" "$SKILL_TARGET/"
         echo "  ✅ Generic adapter README installed"
         ;;
-    claude-code|codebuddy|codex)
+    claude-code|codebuddy|codex|agents)
         # 无 IDE 差异文件，共享文件已在 Step 2 复制
         echo "  ✅ No IDE-specific files needed（shared files already copied）"
         ;;
@@ -285,6 +293,13 @@ if [ -n "$HOOK_TARGET" ]; then
             echo "     Action: add that command under hooks.PreToolUse[].hooks[] manually,"
             echo "             or run scripts/install.ps1 on Windows (Step 4b registers it idempotently)."
             echo "     Until then every Codex tool call bypasses the gate."
+            ;;
+        agents)
+            # ★ 2026-12-08（方案 D）：deepai-code 的 Hook 配置文件由宿主侧提供（不在本引擎范围），
+            #   与 Codex 同款口径：只落文件、不假装已注册。
+            echo "  ⚠ deepai-code Hook file copied to $HOOK_TARGET — registration is owned by the host:"
+            echo "     point deepai-code's PreToolUse hook at: node \"$HOOK_TARGET/gate-check.mjs\""
+            echo "     Until then every deepai-code tool call bypasses the gate."
             ;;
         *)
             echo "  ✅ $DETECTED_IDE Hook installed to $HOOK_TARGET"
@@ -333,7 +348,7 @@ fi
 #   SKILL.template.md 只需要 SPECS_DIR / KB_DIR，kb_dir 有默认值 ⇒ 只需填 paths.specs_dir。
 #   按已探测 IDE 推导，仅填空值（幂等），--specs-dir 可覆盖。
 case "$DETECTED_IDE" in
-    codebuddy|claude-code|cursor|codex)
+    codebuddy|claude-code|cursor|codex|agents)
         PY_BOOTSTRAP="$(command -v python || command -v python3 || true)"
         if [ -n "$PY_BOOTSTRAP" ] && [ -f "$ENGINE_DIR/scripts/bootstrap-manifest.py" ]; then
             # set -e 下必须捕获退出码（`|| rc=$?`），否则会在此处静默中断而不打印原因

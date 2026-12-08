@@ -49,6 +49,15 @@ IDE_MAP = {
     "codebuddy":   {"ide_dir": ".codebuddy", "target": ".codebuddy/memory/MEMORY.md", "desc": "CodeBuddy IDE"},
     "claude-code": {"ide_dir": ".claude",    "target": "CLAUDE.md",        "desc": "Claude Code (CLAUDE.md)"},
     "cursor":      {"ide_dir": ".cursor",    "target": ".cursorrules",     "desc": "Cursor (.cursorrules)"},
+    # ★ 2026-12-08（方案 D）：deepai-code 宿主 = `.agents`，微核目标 = 项目根 AGENTS.md。
+    #   此前 AGENTS.md 由人工手改（模板 {{IDE_DIR}} 渲染不出 .agents），双产物无校验即漂移根因。
+    "agents":      {"ide_dir": ".agents",    "target": "AGENTS.md",         "desc": "deepai-code (AGENTS.md)"},
+}
+
+# 别名（宿主自称 → IDE_MAP 键）；与 gate-check.mjs 的归一表同口径
+IDE_ALIASES = {
+    "deepai-code": "agents",
+    "deepai": "agents",
 }
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -80,8 +89,8 @@ def detect_environment(ide_hint=None, project_root_hint=None):
     """检测 IDE 环境，返回 (ide_key, target_path, ide_dir)
     
     Args:
-        ide_hint: 指定的 IDE key，如 "codebuddy"/"claude-code"/"cursor"。
-                  None 时自动检测（优先 CodeBuddy → Claude Code → Cursor）。
+        ide_hint: 指定的 IDE key，如 "codebuddy"/"claude-code"/"cursor"/"agents"（别名 "deepai-code" 归一到 agents）。
+                  None 时自动检测（优先 CodeBuddy → Claude Code → Cursor → deepai-code）。
         project_root_hint: ★ 2026-10-26（F3）：显式项目根。不传时沿用「从脚本位置向上找
                   含 IDE 目录的祖先」的启发式 —— 该启发式在「安装源 ≠ 安装根」时会把
                   MEMORY.md 写到**源侧**（实测：install.ps1 从源副本调用时命中源项目）。
@@ -95,7 +104,8 @@ def detect_environment(ide_hint=None, project_root_hint=None):
     for _ in range(5 if project_root is None else 0):
         if (candidate / ".codebuddy").is_dir() or \
            (candidate / ".claude").is_dir() or \
-           (candidate / ".cursor").is_dir():
+           (candidate / ".cursor").is_dir() or \
+           (candidate / ".agents").is_dir():
             project_root = candidate
             break
         candidate = candidate.parent
@@ -105,6 +115,7 @@ def detect_environment(ide_hint=None, project_root_hint=None):
         project_root = Path.cwd()
 
     if ide_hint:
+        ide_hint = IDE_ALIASES.get(ide_hint, ide_hint)
         info = IDE_MAP.get(ide_hint)
         if not info:
             return None, None, None
@@ -285,7 +296,7 @@ def safe_print(*args, **kwargs):
 def main():
     import argparse
     parser = argparse.ArgumentParser(description="Inject cold-start gate nucleus (multi-IDE)")
-    parser.add_argument("--ide", choices=list(IDE_MAP.keys()),
+    parser.add_argument("--ide", choices=list(IDE_MAP.keys()) + list(IDE_ALIASES.keys()),
                         help="Target IDE (default: auto-detect)")
     parser.add_argument("--check", action="store_true", help="Check only, no write")
     parser.add_argument("--force", action="store_true", help="Force re-injection")

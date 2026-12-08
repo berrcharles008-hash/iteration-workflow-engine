@@ -21,16 +21,18 @@
 
 import { loadProjectConfig } from './project-config.mjs';
 
-/** 引擎自引用（常量 4）—— 与项目配置无关 */
+/** 引擎自引用（常量 5）—— 与项目配置无关 */
 export const SELF_REF_DIRS = [
   '.codebuddy/skills/iteration-workflow/',
   '.claude/skills/iteration-workflow/',
   '.cursor/skills/iteration-workflow/',
   '.codex/skills/iteration-workflow/',
+  // ★ 2026-12-08（方案 D）：deepai-code 宿主（`.agents`）—— 缺此项则 01-03 写自身 skill 目录被拦
+  '.agents/skills/iteration-workflow/',
 ];
 
-/** 工作记忆目录（常量 2）—— 元层写入，与阶段/项目无关 */
-export const MEMORY_DIRS = ['.codebuddy/memory/', '.claude/memory/'];
+/** 工作记忆目录（常量 3）—— 元层写入，与阶段/项目无关 */
+export const MEMORY_DIRS = ['.codebuddy/memory/', '.claude/memory/', '.agents/memory/'];
 
 /**
  * 旧 headless 身份变量名 —— **唯一保留的项目字面量**，登记在 A10_ALLOW #1。
@@ -60,6 +62,7 @@ const rawLiteral = {
     'docs/knowledge-base/',
     '.codebuddy/memory/',
     '.claude/memory/',
+    '.agents/memory/',
   ],
   exemptPathsMdOnly: ['docs/requirements/iteration-context/'],
   stageExempt: {

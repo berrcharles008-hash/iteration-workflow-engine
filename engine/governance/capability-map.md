@@ -119,8 +119,8 @@
 | 03 两表完整性机检（**M1/M2 执行面，非新机制**） | 有前端页面改动的 03 缺 §2.3.1/§2.3.2 ⇒ 判红；极简豁免 / 存量只 WARN | `scripts/check-03-page-tables.py` · `../flow/phase-03.md` 通过条件 · A11 | ✅ |
 | 占位符扫描与归零 | 五类 schema 分类 + 未归类归零 + CSV 指标 | `scripts/scan-placeholders.py` · `../context/template-injection.md` §2.4 | ✅ |
 | 模板覆盖校验 | R1~R5/W1~W5 | `scripts/validate-template-coverage.py` | ✅ |
-| 门禁回归 | 87 源仓 / 102 两宿主安装态 / 127 Codex 适配态（全量看 SKIP=0） | `scripts/run-gate-tests.mjs` | ✅ |
-| 状态机回归 | T1~T29（75 例） | `scripts/run-state-tests.py` | ✅ |
+| 门禁回归 | 87 源仓 / 110 两宿主安装态 / 127 Codex 适配态（全量看 SKIP=0） | `scripts/run-gate-tests.mjs` | ✅ |
+| 状态机回归 | T1~T30（102 例） | `scripts/run-state-tests.py` | ✅ |
 | 记忆配额检查 | 索引 + 分片 | `scripts/memory_quota.py` | ✅ |
 | 文档版式 | doc_lint | `scripts/doc_lint.py` · `../domain/doc-style-guide.md` | ✅ |
 | 缺陷台账 | defects[] 即时登记 | `../state/state-protocol.md` · `../flow/phase-05.md` | ✅ |
@@ -198,3 +198,4 @@
 | 2026-11-01 | §7 **+1 行「03 两表完整性机检（M1/M2 执行面，非新机制）」** + 节计数 `（13）`→`（14）`；「一致性审计 A1~A10」更正为 **A1~A11** + 本行。依据迭代 `2026-11-01-001-已建机制强制执行`（批 2 · 项 2-1）；★ 计入的是**既有机制的判据载体**，不是第 8 项机制 |
 | 2026-10-25 | §4 **+2 行**「VCS 判定档（G12）」「出站通知适配器（G11）」+ 节计数 `（9）`→`（11）`；§10 **+1 行**「配置的多语言消费」（含 `scripts/project_config.py` 指针）+ 节计数 `（2）`→`（3）` + 本行。依据迭代 `2026-10-25-002-引擎VCS归位与脚本去项目化` |
 | 2026-11-19 | §6「接管会话面板」**更正落点**：项目侧 tools/session-hub/ 已退役 ⇒ 宿主层 %LOCALAPPDATA%\codebuddy-hub（源在引擎仓库 tools/session-hub/），并补 `-WithSessionHub` 开关说明（只分发代码）。依据 session-hub 吸收为共享型可选组件（fabce44 + design/optional-component-distribution.md v0.2 L5）+ 本行 |
+| 2026-12-08 | §7 两行口径更新：门禁回归 **102 → 110 两宿主安装态**（源仓 87 不变；Codex 侧 127 不变 = 旧副本未跟随）、状态机回归 **T1~T29（75 例）→ T1~T30（102 例）**（原计数已漂移，本次取实测值）。依据方案 D「agents 升格第 5 宿主」（`.agents` / deepai-code）：新增 AG 组 7 例 + T30 5 例，实现/脚本/文档同批 |

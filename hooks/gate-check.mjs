@@ -51,18 +51,29 @@ const HOST_IDE_SHIM = basename(IDE_DIR).replace(/^\./, '');
 // 不把单独的 CODEX_PROJECT_DIR 当宿主身份，避免其他宿主继承该变量时误切协议。
 const IS_CODEX_SHIM = HOST_IDE_SHIM === 'codex'
   || String(process.env.GATE_HOST_IDE || '').trim().toLowerCase() === 'codex';
+// ★ 2026-12-08（方案 D）：deepai-code 宿主 shim（`.agents/hooks/`）。它用 legacy 协议
+//   （exit 2 = 拦），只是身份注入与项目根来源需要与 Codex 同款加固（自身位置优先）。
+const IS_AGENTS_SHIM = HOST_IDE_SHIM === 'agents'
+  || String(process.env.GATE_HOST_IDE || '').trim().toLowerCase() === 'agents';
 // Codex shim 的自身位置是权威项目根；不能用可能从其他宿主继承的 *_PROJECT_DIR
 // 抢占（否则 Codex 会读到 CodeBuddy/Claude 侧 runtime）。
 const LOCAL_CODEX_ROOT = IDE_DIR_NAME === 'codex' ? dirname(IDE_DIR) : '';
+// ★ 同上：`.agents` 侧自身位置即项目根（deepai-code 未必导出 AGENTS_PROJECT_DIR）
+const LOCAL_AGENTS_ROOT = IDE_DIR_NAME === 'agents' ? dirname(IDE_DIR) : '';
 const ROOT = IS_CODEX_SHIM
   ? (process.env.GATE_PROJECT_DIR
     || LOCAL_CODEX_ROOT
     || process.env.CODEX_PROJECT_DIR
     || process.cwd())
-  : (process.env.CODEBUDDY_PROJECT_DIR
-    || process.env.CLAUDE_PROJECT_DIR
-    || process.env.CODEX_PROJECT_DIR
-    || process.cwd());
+  : (IS_AGENTS_SHIM
+    ? (process.env.GATE_PROJECT_DIR
+      || LOCAL_AGENTS_ROOT
+      || process.env.AGENTS_PROJECT_DIR
+      || process.cwd())
+    : (process.env.CODEBUDDY_PROJECT_DIR
+      || process.env.CLAUDE_PROJECT_DIR
+      || process.env.CODEX_PROJECT_DIR
+      || process.cwd()));
 
 /**
  * Codex 0.171（尤其 Windows）会把 hook 的非零退出码包装成 1，并继续执行工具。
@@ -92,13 +103,14 @@ const candidates = [
 // Codex 安装态只允许加载本侧实现：本侧 skill 缺失必须 fail-closed，
 // 不能静默退到 CodeBuddy/Claude 的引擎副本（那会让「本侧缺失」看起来仍可用）。
 // 引擎仓库直跑（hooks/ 不在 .{ide}/ 下）仍保留跨侧兜底，供回归/开发使用。
-const IS_INSTALLED_HOST_SHIM = ['codebuddy', 'claude', 'cursor', 'codex'].includes(IDE_DIR_NAME);
+const IS_INSTALLED_HOST_SHIM = ['codebuddy', 'claude', 'cursor', 'codex', 'agents'].includes(IDE_DIR_NAME);
 if (!IS_CODEX_SHIM || !IS_INSTALLED_HOST_SHIM) {
   candidates.push(
     join(ROOT, '.codebuddy', ...REL),
     join(ROOT, '.claude', ...REL),
     join(ROOT, '.cursor', ...REL),  // cursor 的 hook 在 ~/.cursor/hooks，靠 ROOT 兜底
     join(ROOT, '.codex', ...REL),
+    join(ROOT, '.agents', ...REL),  // ★ 2026-12-08（方案 D）：deepai-code 侧
   );
 }
 
@@ -110,7 +122,7 @@ if (!IS_CODEX_SHIM || !IS_INSTALLED_HOST_SHIM) {
 //   · 安装态 IDE_DIR = `<proj>/.codebuddy` ⇒ 本分支不进入，该路径本也不存在 ⇒ 对已装项目零影响；
 //   · 始终排在 5 个标准候选**之后** ⇒ 不改变任何既有解析优先级；
 //   · 解析失败时不追加任何东西 ⇒ fail-closed 语义不变（改名/删除实现仍会 exit 2）。
-if (!['codebuddy', 'claude', 'cursor', 'codex'].includes(IDE_DIR_NAME)) {
+if (!['codebuddy', 'claude', 'cursor', 'codex', 'agents'].includes(IDE_DIR_NAME)) {
   candidates.push(join(IDE_DIR, 'engine', 'gate', 'gate-check.mjs'));
 }
 
@@ -134,7 +146,7 @@ try {
 const impl = candidates.find((p) => existsSync(p));
 
 if (!impl) {
-  const inWorktree = /\/(?:\.codebuddy|\.codex|\.claude)\/worktrees\//.test(
+  const inWorktree = /\/(?:\.codebuddy|\.codex|\.claude|\.agents)\/worktrees\//.test(
     String(IDE_DIR).replace(/\\/g, '/')
   );
   const missingMsg =
@@ -153,14 +165,19 @@ if (!impl) {
 // ★ FIX-49（2026-10-15 实施 · 四件套 v2.4 ③-1 · 用户裁定 R1/R9）：把**宿主身份**显式传给实现层。
 //   依据：shim 位置 = 宿主位置（`.codebuddy/hooks/` ⇒ CodeBuddy 宿主；worktree / FIX-48 反推
 //   主仓库实现时 basename 仍为 `.codebuddy` ⇒ 语义正确：**被谁加载不重要，被谁调起才重要**）。
-//   白名单（codebuddy/claude）之外**不注入** ⇒ 由实现层三级解析继续（env / 自身位置），
+//   白名单（codebuddy/claude/codex/agents）之外**不注入** ⇒ 由实现层三级解析继续（env / 自身位置），
 //   全失败即 fail-closed（R1：不做兜底，暴露问题而非"猜一侧"）。
 //   生效点：实现层 `engine/gate/gate-check.mjs` 的 `HOST_IDE` 解析第 ① 层。
-if (HOST_IDE_SHIM === 'codebuddy' || HOST_IDE_SHIM === 'claude' || HOST_IDE_SHIM === 'codex') {
+if (HOST_IDE_SHIM === 'codebuddy' || HOST_IDE_SHIM === 'claude'
+    || HOST_IDE_SHIM === 'codex' || HOST_IDE_SHIM === 'agents') {
   process.env.GATE_HOST_IDE = HOST_IDE_SHIM;
 }
 if (IS_CODEX_SHIM) {
   process.env.CODEX_PROJECT_DIR = ROOT;
+}
+// ★ 2026-12-08（方案 D）：`.agents` 侧同款 —— 实现层第 ② 层可据 AGENTS_PROJECT_DIR 解析
+if (IS_AGENTS_SHIM) {
+  process.env.AGENTS_PROJECT_DIR = ROOT;
 }
 
 /**

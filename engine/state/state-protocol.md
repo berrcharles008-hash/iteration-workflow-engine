@@ -842,10 +842,13 @@ function gate_check(state):
 ### 9.0 Canonical RUNTIME_DIR（★ 本宿主侧）
 
 > 修订（FIX-49，2026-10-11 立项 / 2026-10-15 实施）：canonical = **当前宿主 IDE 目录下的 runtime**
-> （CodeBuddy → `.codebuddy`；Claude Code → `.claude`）。宿主身份解析（门禁与 state-apply **对称**，R2）：
-> ① hook shim 注入 `GATE_HOST_IDE`（shim 位置 = 宿主位置）② 环境变量（`CODEBUDDY_PROJECT_DIR` / `CLAUDE_PROJECT_DIR`）
+> （CodeBuddy → `.codebuddy`；Claude Code → `.claude`；Codex → `.codex`；deepai-code → `.agents`）。宿主身份解析（门禁与 state-apply **对称**，R2）：
+> ① hook shim 注入 `GATE_HOST_IDE`（shim 位置 = 宿主位置）② 环境变量（`CODEBUDDY_PROJECT_DIR` / `CLAUDE_PROJECT_DIR` / `CODEX_PROJECT_DIR` / `AGENTS_PROJECT_DIR`）
 > ③ 脚本 / 实现自身位置。**解析失败 = fail-closed（不兜底）** —— R1 裁定："不同 agent 工具应该只读本侧的内容。
 > 不存在兜底，如果需要兜底则说明某个环节存在问题"。
+> ★ 2026-12-08（方案 D）：`.agents`（deepai-code）为第 5 宿主；它与 `.codebuddy` 的**并存是常态**
+> （双宿主复活检测按「预期并存对表」判，二者互不告警；其余组合仍逐对留痕）。`.agents/runtime` 长期停在
+> `none` 属**预期**，实现层不做任何兜底回落。
 >
 > · **写 = 本侧（单写，写路径零跨侧触碰）**（v2.4 · R9 方案 B）：镜像面白名单（`state.yaml` / `ACTIVE`）
 >   经 `state-apply.py` 只写本侧；**跨侧一致性 = `scripts/sync-runtime.py` 按需收敛**（"新者胜"双判 +

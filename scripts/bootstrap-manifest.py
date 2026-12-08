@@ -47,6 +47,8 @@ IDE_SPECS_DEFAULT = {
     'claude-code': '.claude/specs',
     'cursor': '.cursor/specs',
     'codex': '.codex/specs',
+    # ★ 2026-12-08（方案 D）：deepai-code 宿主（`.agents`）
+    'agents': '.agents/specs',
 }
 
 SPECS_LINE_RE = re.compile(r'^(?P<indent>\s*)specs_dir:(?P<rest>.*)$')

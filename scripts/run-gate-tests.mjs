@@ -24,7 +24,7 @@ const SKILL_ROOT = join(__dirname, '..');
 // ── 参数解析 ──────────────────────────────────────────
 // --project-root <path>  用指定项目根（默认为隔离沙箱）
 // --runtime-dir  <path>  指定 ACTIVE/state.yaml 读写目录
-// --ide <name>           claude-code | codebuddy | codex（默认自动）
+// --ide <name>           claude-code | codebuddy | codex | agents（默认自动）
 // --quick                install 脚本会传入，接受（仅精简明细输出）
 // --json <path>          ★ 2026-10-24（G10/A10 迭代 T0-0）：把逐条结果落 JSON，
 //                        供「shadow 前后 63 例判定逐条一致」（判据 #8）机械对账；
@@ -62,17 +62,22 @@ function resolveHook() {
     || process.env.CODEBUDDY_PROJECT_DIR
     || process.env.CLAUDE_PROJECT_DIR
     || process.env.CODEX_PROJECT_DIR
+    || process.env.AGENTS_PROJECT_DIR
     || process.env.GATE_PROJECT_DIR
     || process.cwd();
   const ide = IDE_ARG
     || (process.env.CODEBUDDY_PROJECT_DIR
       ? 'codebuddy'
-      : (process.env.CODEX_PROJECT_DIR ? 'codex' : 'claude-code'));
+      : (process.env.CODEX_PROJECT_DIR
+        ? 'codex'
+        : (process.env.AGENTS_PROJECT_DIR ? 'agents' : 'claude-code')));
   const ordered = ide === 'codebuddy'
-    ? ['.codebuddy', '.claude', '.codex']
+    ? ['.codebuddy', '.claude', '.codex', '.agents']
     : (ide === 'codex'
-      ? ['.codex', '.codebuddy', '.claude']
-      : ['.claude', '.codebuddy', '.codex']);
+      ? ['.codex', '.codebuddy', '.claude', '.agents']
+      : (ide === 'agents'
+        ? ['.agents', '.codebuddy', '.claude', '.codex']
+        : ['.claude', '.codebuddy', '.codex', '.agents']));
   for (const d of ordered) {
     const p = join(projReal, d, 'hooks', 'gate-check.mjs');
     if (existsSync(p)) return p;
@@ -110,7 +115,7 @@ const HOOK = (() => {
 //   ⇒ 仓库直跑被误判成项目布局，`dirname×3` 反推出错的项目根（<repo> 的上一级）⇒ SHIM/HOST
 //   组找不到实现 ⇒ 整组静默跳过或全误红（install Step 8 实测 66/60/6、68/23/45）。
 //   收紧为「父目录 = hooks **且** 祖父目录是 IDE 目录」，与 implProj 的反推前提一致。
-const IDE_DIRS = new Set(['.codebuddy', '.claude', '.cursor', '.codex']);
+const IDE_DIRS = new Set(['.codebuddy', '.claude', '.cursor', '.codex', '.agents']);
 const IS_PROJECT_LAYOUT = basename(dirname(HOOK)) === 'hooks'
   && IDE_DIRS.has(basename(dirname(dirname(HOOK))));
 
@@ -148,13 +153,18 @@ const TEST_ITERATION_ID = 'selftest-gate-regression';
 const PROJ_ABS = PROJECT_DIR.replace(/\\/g, '/');
 const HOST_DOT = IDE_ARG === 'codex'
   ? '.codex'
-  : (IDE_ARG === 'claude-code' ? '.claude' : (IDE_ARG === 'cursor' ? '.cursor' : '.codebuddy'));
+  : (IDE_ARG === 'claude-code'
+    ? '.claude'
+    : (IDE_ARG === 'cursor' ? '.cursor' : (IDE_ARG === 'agents' ? '.agents' : '.codebuddy')));
 const HOST_IDE = HOST_DOT.slice(1);
+// ★ 2026-12-08（方案 D）：agents 宿主的对照侧 = `.codebuddy`（常驻并存侧；与实现层提示口径一致）
 const PEER_DOT = HOST_DOT === '.codebuddy' ? '.claude' : '.codebuddy';
 const PEER_IDE = PEER_DOT.slice(1);
 const HOST_PROJECT_ENV = HOST_IDE === 'codex'
   ? 'CODEX_PROJECT_DIR'
-  : (HOST_IDE === 'claude' ? 'CLAUDE_PROJECT_DIR' : 'CODEBUDDY_PROJECT_DIR');
+  : (HOST_IDE === 'claude'
+    ? 'CLAUDE_PROJECT_DIR'
+    : (HOST_IDE === 'agents' ? 'AGENTS_PROJECT_DIR' : 'CODEBUDDY_PROJECT_DIR'));
 const RT_ABS = `${PROJ_ABS}/${HOST_DOT}/skills/iteration-workflow/runtime`;
 
 // ── 夹具同源（★ G10 · 2026-10-24 · 迭代 2026-10-24-001）────────────
@@ -1047,6 +1057,148 @@ if (IS_PROJECT_LAYOUT) {
   TESTS.push(...cases);
 }
 
+// ── AG：agents（deepai-code）第 5 宿主 ─────────────────────────────
+//   ★ 2026-12-08（方案 D）：`.agents` 此前不在任何宿主白名单 ⇒ 该侧一旦挂 shim，
+//     实现层第③层取空 ⇒ exit 2 fail-closed（连只读工具都拒）。本组固定 `.agents` 布局，
+//     **不随 `--ide` 变化**（其余宿主基线零影响）。
+if (IS_PROJECT_LAYOUT) {
+  const AG_SB = join(SANDBOX, 'agents-host');
+  const AG_RT = join('skills', 'iteration-workflow', 'runtime');
+  const AG_IMPL_IN_SIDE = join('skills', 'iteration-workflow', 'engine', 'gate', 'gate-check.mjs');
+  const AG_IMPL = join(SKILL_ROOT, 'engine', 'gate', 'gate-check.mjs');
+  // 真实 shim = 本套件入口（项目布局下 HOOK 必在 `<proj>/.{ide}/hooks/`）；
+  // 引擎仓库根 hooks/ 不是 shim 的部署位置，故不再另找 SKILL_ROOT/hooks。
+  const AG_SHIM = HOOK;
+  const AG_SENTINEL = 'SENTINEL-ITER';
+  const agRoot = (name, spec) => {
+    const sb = join(AG_SB, name);
+    for (const dot of Object.keys(spec)) {
+      const cfg = spec[dot];
+      if (cfg.rt === false) continue;
+      const rt = join(sb, dot, AG_RT);
+      mkdirSync(rt, { recursive: true });
+      if (cfg.seed === false) continue;
+      writeFileSync(join(rt, 'ACTIVE'), AG_SENTINEL + '\n', 'utf-8');
+      writeFileSync(join(rt, AG_SENTINEL + '.state.yaml'),
+        ['iteration_status: "active"', `current_phase: "${cfg.phase || '04'}"`, ''].join('\n'), 'utf-8');
+    }
+    return sb;
+  };
+  const agAudit = (sb, dot) => {
+    const p = join(sb, dot, AG_RT, 'gate-audit.log');
+    return existsSync(p) ? readFileSync(p, 'utf-8') : '';
+  };
+  const agCount = (sb, dot) => agAudit(sb, dot).split('\n').filter(Boolean).length;
+  const AG_BIZ = JSON.stringify({ tool_name: 'write_to_file', tool_input: { filePath: `${F.biz}/ag.js` } });
+  const agCases = [];
+
+  if (!existsSync(AG_IMPL) || !existsSync(AG_SHIM)) {
+    console.log('  [AG] ⚠ 缺少 engine/gate 或 hooks/ ⇒ 本组跳过');
+    SKIPPED += 7;
+  } else {
+    // AG1 注入层：agents 身份 ⇒ 读 `.agents`（04 放行）
+    {
+      const sb = agRoot('ag1', { '.agents': { phase: '04' }, '.codebuddy': { phase: '01' } });
+      agCases.push({
+        id: 'AG1', name: 'AGENTS 注入=agents → 读 .agents(04) 放行(0)',
+        phase: '04', active: true, hostMode: true, cwdOverride: sb,
+        hookOverride: AG_IMPL, stdin: AG_BIZ, expectExit: 0,
+        hostEnv: { GATE_HOST_IDE: 'agents', AGENTS_PROJECT_DIR: sb },
+        assert: () => ({
+          ok: agAudit(sb, '.agents').includes('host=agents') && agCount(sb, '.codebuddy') === 0,
+          detail: '.agents=' + agCount(sb, '.agents') + ' .codebuddy=' + agCount(sb, '.codebuddy'),
+        }),
+      });
+    }
+    // AG2 别名归一：deepai-code ⇒ agents
+    {
+      const sb = agRoot('ag2', { '.agents': { phase: '04' } });
+      agCases.push({
+        id: 'AG2', name: 'AGENTS 别名 deepai-code → 归一 agents(0)',
+        phase: '04', active: true, hostMode: true, cwdOverride: sb,
+        hookOverride: AG_IMPL, stdin: AG_BIZ, expectExit: 0,
+        hostEnv: { GATE_HOST_IDE: 'deepai-code', AGENTS_PROJECT_DIR: sb },
+        assert: () => ({
+          ok: agAudit(sb, '.agents').includes('host=agents'),
+          detail: '.agents=' + agCount(sb, '.agents'),
+        }),
+      });
+    }
+    // AG3 端到端：真实 `.agents/hooks/` shim（不代设 GATE_HOST_IDE，靠 shim 自身位置注入）
+    {
+      const sb = agRoot('ag3', { '.agents': { phase: '04' }, '.codebuddy': { phase: '01' } });
+      mkdirSync(join(sb, '.agents', 'hooks'), { recursive: true });
+      const shimCopy = join(sb, '.agents', 'hooks', 'gate-check.mjs');
+      copyFileSync(AG_SHIM, shimCopy);
+      const dstDir = dirname(join(sb, '.agents', AG_IMPL_IN_SIDE));
+      mkdirSync(dstDir, { recursive: true });
+      for (const fn of readdirSync(dirname(AG_IMPL))) {
+        if (fn.endsWith('.mjs')) copyFileSync(join(dirname(AG_IMPL), fn), join(dstDir, fn));
+      }
+      agCases.push({
+        id: 'AG3', name: 'AGENTS 端到端：真实 .agents shim → host=agents 读本侧(0)',
+        phase: '04', active: true, hostMode: true, cwdOverride: sb,
+        hookOverride: shimCopy, stdin: AG_BIZ, expectExit: 0,
+        assert: () => ({
+          ok: agAudit(sb, '.agents').includes('host=agents')
+            && agAudit(sb, '.agents').includes('runtime=.agents/skills/iteration-workflow/runtime')
+            && agCount(sb, '.codebuddy') === 0,
+          detail: '.agents=' + agCount(sb, '.agents') + ' .codebuddy=' + agCount(sb, '.codebuddy'),
+        }),
+      });
+    }
+    // AG4 逃生口识别：`.agents/hooks/.gate-bypass` 生效（此前 4 候选不含该路径 ⇒ 该侧无开闸通道）
+    {
+      agCases.push({
+        id: 'AG4', name: 'AGENTS 逃生口：.agents/hooks/.gate-bypass → 放行(0)',
+        phase: '01', active: true, hostMode: true, cwdOverride: PROJECT_DIR,
+        hookOverride: AG_IMPL, stdin: AG_BIZ, expectExit: 0,
+        gateBypassFile: '.agents/hooks/.gate-bypass',
+        hostEnv: { GATE_HOST_IDE: 'agents', AGENTS_PROJECT_DIR: PROJECT_DIR },
+        assert: () => ({ ok: true, detail: 'bypass 生效（exit 0）' }),
+      });
+    }
+    // AG5 记忆豁免：01 阶段写 `.agents/memory/MEMORY.md` 放行（与阶段无关的元层写入）
+    {
+      agCases.push({
+        id: 'AG5', name: 'AGENTS memory 豁免：01 写 .agents/memory/MEMORY.md → 放行(0)',
+        phase: '01', active: true,
+        hookOverride: AG_IMPL, expectExit: 0,
+        stdin: JSON.stringify({ tool_name: 'write_to_file', tool_input: { filePath: '.agents/memory/MEMORY.md' } }),
+      });
+    }
+    // AG6 负向对照：01 阶段写业务文件仍拦（证明 AG5 放行来自豁免而非全放行）
+    {
+      agCases.push({
+        id: 'AG6', name: 'AGENTS 负向：01 写业务文件 → 拦截(2)',
+        phase: '01', active: true,
+        hookOverride: AG_IMPL, expectExit: 2,
+        stdin: AG_BIZ,
+      });
+    }
+    // AG7 R1 语义未放松：实现装在**不可识别目录**且无任何身份变量 ⇒ 仍 fail-closed(2)
+    //   （证明「把 agents 加进白名单」没有变成「未知宿主一律当 agents」）
+    {
+      const sb = agRoot('ag7', { '.agents': { phase: '04' } });
+      const foreignDir = join(sb, '_impl', AG_IMPL_IN_SIDE);
+      mkdirSync(dirname(foreignDir), { recursive: true });
+      for (const fn of readdirSync(dirname(AG_IMPL))) {
+        if (fn.endsWith('.mjs')) copyFileSync(join(dirname(AG_IMPL), fn), join(dirname(foreignDir), fn));
+      }
+      agCases.push({
+        id: 'AG7', name: 'AGENTS 无身份+实现不可识别 → fail-closed(2)',
+        phase: '04', active: true, hostMode: true, cwdOverride: sb,
+        hookOverride: foreignDir, stdin: AG_BIZ, expectExit: 2,
+        assert: (r) => ({
+          ok: String(r.stderr || '').includes('FIX-49') && agCount(sb, '.agents') === 0,
+          detail: 'stderr=' + String(r.stderr || '').slice(0, 40) + ' .agents=' + agCount(sb, '.agents'),
+        }),
+      });
+    }
+    TESTS.push(...agCases);
+  }
+}
+
 // ── CDX-SHIM：Codex 项目 Hook 注入链路 ─────────────────────────
 //   用真实 shim 副本 + 实现副本构造 `<proj>/.codex/hooks/` 布局，证明：
 //   shim 按自身位置注入 host=codex，实现只读 `.codex/.../runtime/`，无需 harness 代设身份。
@@ -1293,14 +1445,25 @@ function runHook(testCase) {
   if (IDE_ARG === 'codebuddy') {
     env.CODEBUDDY_PROJECT_DIR = hookProjDir;
     delete env.CLAUDE_PROJECT_DIR;
+    delete env.AGENTS_PROJECT_DIR;
   } else if (IDE_ARG === 'codex') {
     env.CODEX_PROJECT_DIR = hookProjDir;
     env.GATE_PROJECT_DIR = hookProjDir;
     delete env.CODEBUDDY_PROJECT_DIR;
     delete env.CLAUDE_PROJECT_DIR;
+    delete env.AGENTS_PROJECT_DIR;
+  } else if (IDE_ARG === 'agents') {
+    // ★ 2026-12-08（方案 D）：`.agents` 侧身份源；GATE_PROJECT_DIR 同时给 shim 用
+    //   （`.agents/hooks/` shim 的项目根优先级 = GATE_PROJECT_DIR > 自身位置 > AGENTS_PROJECT_DIR）
+    env.AGENTS_PROJECT_DIR = hookProjDir;
+    env.GATE_PROJECT_DIR = hookProjDir;
+    delete env.CODEBUDDY_PROJECT_DIR;
+    delete env.CLAUDE_PROJECT_DIR;
+    delete env.CODEX_PROJECT_DIR;
   } else {
     env.CLAUDE_PROJECT_DIR = hookProjDir;
     delete env.CODEBUDDY_PROJECT_DIR;
+    delete env.AGENTS_PROJECT_DIR;
   }
   // ★ F5（2026-10-26）：仓库布局（无 shim 注入）下由 harness 显式指定宿主侧。
   //   shim 在 `<proj>/.{ide}/hooks/` 时按自身位置注入 GATE_HOST_IDE；引擎仓库里 shim 在
@@ -1327,6 +1490,7 @@ function runHook(testCase) {
     delete env.CODEBUDDY_PROJECT_DIR;
     delete env.CLAUDE_PROJECT_DIR;
     delete env.CODEX_PROJECT_DIR;
+    delete env.AGENTS_PROJECT_DIR;
     delete env.GATE_PROJECT_DIR;
     if (testCase.hostEnv) Object.assign(env, testCase.hostEnv);
   }

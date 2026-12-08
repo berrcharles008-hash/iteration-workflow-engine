@@ -95,6 +95,8 @@ function Detect-IDE {
     if ($hasClaude)    { return "claude-code" }
     if (Test-Path ".cursor")    { return "cursor" }
     if ((Test-Path ".codex") -or (Test-Path ".codex/config.toml")) { return "codex" }
+    # ★ 2026-12-08（方案 D）：deepai-code 宿主（`.agents`）—— 优先级最低，不改变既有探测顺序
+    if (Test-Path ".agents")    { return "agents" }
     return "generic"
 }
 
@@ -336,6 +338,11 @@ switch ($DetectedIde) {
         $SkillTarget = ".codex\skills\iteration-workflow"
         $HookTarget = ".codex\hooks"
     }
+    # ★ 2026-12-08（方案 D）：deepai-code 宿主；Hook 配置文件由宿主侧提供（本脚本只落文件）
+    "agents" {
+        $SkillTarget = ".agents\skills\iteration-workflow"
+        $HookTarget = ".agents\hooks"
+    }
     default {  # generic
         $SkillTarget = ".\output\skills\iteration-workflow"
         $HookTarget = $null
@@ -407,6 +414,9 @@ if ($DryRun) {
         if ($DetectedIde -eq "codex") {
             Write-Host "    * .codex\hooks.json 注册 PreToolUse（项目绝对路径，幂等；缺注册 = Hook 静默失效）"
         }
+        if ($DetectedIde -eq "agents") {
+            Write-Host "    * deepai-code 的 PreToolUse 配置由宿主侧提供（本脚本只落文件；缺注册 = Hook 静默失效）"
+        }
     } else {
         Write-Host "    （generic 模式仅 prompt 层门禁，无 Hook）"
     }
@@ -419,7 +429,7 @@ if ($DryRun) {
     Write-Host "    > python scripts\inject-template.py --manifest $SkillTarget\project\project.manifest.yaml --template $SkillTarget\SKILL.template.md --output $SkillTarget\SKILL.md"
     Write-Host "    > 验证: python scripts\inject-template.py --check --compare $SkillTarget\SKILL.md"
     Write-Host ""
-    if ($DetectedIde -in @("codebuddy","claude-code","cursor")) {
+    if ($DetectedIde -in @("codebuddy","claude-code","cursor","agents")) {
         Write-Host "  Step 7 (冷启动微核):"
         Write-Host "    > python scripts\setup-gate.py --ide $DetectedIde"
         Write-Host ""
@@ -432,6 +442,8 @@ if ($DryRun) {
     Write-Host "  Step 8 (门禁自检):"
     if ($DetectedIde -eq "codex") {
         Write-Host "    > node scripts\run-gate-tests.mjs --ide codex   # 已装副本；必须全 PASS（--quick 只精简明细，勿用于验收）"
+    } elseif ($DetectedIde -eq "agents") {
+        Write-Host "    > node scripts\run-gate-tests.mjs --ide agents   # 已装副本；必须全 PASS"
     } else {
         Write-Host "    > node scripts\run-gate-tests.mjs   # 已装副本；分母以输出 TOTAL 为准，必须全 PASS"
     }
@@ -568,6 +580,7 @@ if ($Ide) {
         "codebuddy"  { ".codebuddy" }
         "cursor"     { ".cursor" }
         "codex"      { ".codex" }
+        "agents"     { ".agents" }
         default      { $null }
     }
     if ($IdeDir -and -not (Test-Path $IdeDir)) {
@@ -580,7 +593,7 @@ if ($Ide) {
 
 # ── Backup (before overwriting) ──
 $Timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$IdeMarkers = @(".codebuddy", ".claude", ".cursor", ".codex")
+$IdeMarkers = @(".codebuddy", ".claude", ".cursor", ".codex", ".agents")
 $BackupRoot = $null
 
 if (-not $NoBackup) {
@@ -1118,7 +1131,7 @@ if ($pythonCmd) {
 
 # ── Step 7: 冷启动微核注入（多 IDE）───────────
 Write-Host "[Step 7/8] Cold-start gate nucleus..."
-$nucleusSupported = @("codebuddy","claude-code","cursor")
+$nucleusSupported = @("codebuddy","claude-code","cursor","agents")
 if ($DetectedIde -in $nucleusSupported) {
     if ($pythonCmd) {
         # ★ F3（2026-10-26）：setup-gate.py 原本从**脚本自身位置**向上找 IDE 目录推项目根
@@ -1194,6 +1207,7 @@ if (-not (Test-Path $gateTestScript)) {
 } else {
     $gateTestArgs = @()
     if ($DetectedIde -eq "codex") { $gateTestArgs = @('--ide', 'codex') }
+    if ($DetectedIde -eq "agents") { $gateTestArgs = @('--ide', 'agents') }
     node $gateTestScript @gateTestArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Host "⚠ Self-test issues found. Review output above."

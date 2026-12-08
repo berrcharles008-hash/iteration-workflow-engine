@@ -93,7 +93,9 @@ import { createNotifier, normalizeAdapter, notifySilentReason } from './notify-a
 const normalizeHostIde = (v) => {
   const s = String(v || '').trim().replace(/^\./, '');
   if (s === 'codex-cli' || s === 'openai-codex') return 'codex';
-  return (s === 'codebuddy' || s === 'claude' || s === 'codex') ? s : '';
+  // ★ 2026-12-08（方案 D · agents 升格第 5 宿主）：deepai-code 宿主目录 = `.agents`
+  if (s === 'deepai-code' || s === 'deepai') return 'agents';
+  return (s === 'codebuddy' || s === 'claude' || s === 'codex' || s === 'agents') ? s : '';
 };
 const INJECTED_HOST_IDE = normalizeHostIde(process.env.GATE_HOST_IDE);
 // shim 注入的宿主身份优先决定 PROJECT_DIR：同一进程若同时带有其他宿主的
@@ -121,9 +123,19 @@ const PROJECT_DIR = (() => {
       || process.env.CODEX_PROJECT_DIR
       || cwd;
   }
+  // ★ 2026-12-08（方案 D）：deepai-code 宿主（`.agents` 目录）—— 自注入变量优先
+  if (INJECTED_HOST_IDE === 'agents') {
+    return process.env.AGENTS_PROJECT_DIR
+      || process.env.GATE_PROJECT_DIR
+      || process.env.CODEBUDDY_PROJECT_DIR
+      || process.env.CLAUDE_PROJECT_DIR
+      || process.env.CODEX_PROJECT_DIR
+      || cwd;
+  }
   return process.env.CODEBUDDY_PROJECT_DIR
     || process.env.CLAUDE_PROJECT_DIR
     || process.env.CODEX_PROJECT_DIR
+    || process.env.AGENTS_PROJECT_DIR
     || process.env.GATE_PROJECT_DIR
     || cwd;
 })();
@@ -136,7 +148,7 @@ const PROJECT_DIR = (() => {
 //   （R1：需要兜底即说明某环节有问题 ⇒ 暴露问题而非"猜一侧"）。
 //   三级解析（与 `scripts/state-apply.py` 对称，R2）：
 //     ① shim 注入 `GATE_HOST_IDE`（shim 位置 = 宿主位置；`hooks/gate-check.mjs` FIX-49 段）
-//     ② 环境变量（`CODEBUDDY_PROJECT_DIR` > `CLAUDE_PROJECT_DIR`）
+//     ② 环境变量（`CODEBUDDY_PROJECT_DIR` > `CLAUDE_PROJECT_DIR` > `CODEX_PROJECT_DIR` > `AGENTS_PROJECT_DIR`）
 //     ③ 本文件自身位置（…/<IDE>/skills/iteration-workflow/engine/gate/gate-check.mjs → 上溯 5 级）
 //   依据：`runtime/FIX-49-四件套.md` v2.4（③-2 / ③-2g / R1 / R9）。
 const REL_RUNTIME = join('skills', 'iteration-workflow', 'runtime');
@@ -147,6 +159,8 @@ const HOST_IDE = (() => {
   if (process.env.CODEBUDDY_PROJECT_DIR) return 'codebuddy';
   if (process.env.CLAUDE_PROJECT_DIR) return 'claude';
   if (process.env.CODEX_PROJECT_DIR) return 'codex';
+  // ★ 2026-12-08（方案 D）：`.agents` 侧环境变量（优先级最低，不改变既有三宿主判定顺序）
+  if (process.env.AGENTS_PROJECT_DIR) return 'agents';
   try {   // …/<IDE>/skills/iteration-workflow/engine/gate/gate-check.mjs → 上溯 5 级 = <IDE>
     let p = fileURLToPath(import.meta.url);
     for (let i = 0; i < 5; i++) p = dirname(p);
@@ -184,14 +198,24 @@ if (!process.argv.includes('--stop-check')) {
 // ── ★ FIX-49（v2.2 · 复核 R41）：双宿主复活检测 —— **只留痕，零放行面变化** ──
 //   语义：把"两宿主并用须重新裁定"从文档字句变成可观测信号（另一侧 hooks/settings 现身
 //   = 双宿主场景复活 ⇒ 跨宿主并发禁则/镜像面口径需重新评估）。dedup 标记防每条调用刷屏。
+//   ★ 2026-12-08（方案 D · agents 升格第 5 宿主）：判据由「唯一另一侧」改为**预期并存对表**——
+//     `.agents`（deepai-code）与 `.codebuddy` 同项目并存是**常态**（前者常驻、后者按需），
+//     两者互不告警；其余组合仍逐对留痕，dedup 键带 pair（原单标记改为按侧分文件，
+//     避免「先报 A 后报 B 被同一标记吞掉」）。
+const EXPECTED_COEXIST = { codebuddy: 'agents', agents: 'codebuddy' };
+const PROBE_SIDES = {
+  codebuddy: ['claude', 'agents'],
+  claude: ['codebuddy', 'agents'],
+  agents: ['codebuddy', 'claude'],
+};
 try {
-  const otherSide = HOST_IDE === 'codebuddy' ? 'claude' : (HOST_IDE === 'claude' ? 'codebuddy' : '');
-  if (otherSide) {
+  const others = (PROBE_SIDES[HOST_IDE] || []).filter((s) => s !== EXPECTED_COEXIST[HOST_IDE]);
+  for (const otherSide of others) {
     const otherSettings = join(PROJECT_DIR, '.' + otherSide, 'settings.json');
     const otherHook = join(PROJECT_DIR, '.' + otherSide, 'hooks', 'gate-check.mjs');
-    const warned = join(RUNTIME_DIR, '.fix49-multihost-warned');
+    const warned = join(RUNTIME_DIR, `.fix49-multihost-warned-${otherSide}`);
     if ((existsSync(otherSettings) || existsSync(otherHook)) && !existsSync(warned)) {
-      audit('FIX49_MULTIHOST_WARNING', `另一侧 .${otherSide} 存在 hooks/settings —— 跨宿主并用需重新裁定（本侧 host=${HOST_IDE}）`);
+      audit('FIX49_MULTIHOST_WARNING', `另一侧 .${otherSide} 存在 hooks/settings —— 跨宿主并用需重新裁定（本侧 host=${HOST_IDE} pair=${HOST_IDE}+${otherSide}）`);
       try { writeFileSync(warned, new Date().toISOString() + '\n', 'utf-8'); } catch { /* 标记写入失败不阻断 */ }
     }
   }
@@ -237,8 +261,9 @@ const DELETE_EXEMPT_PATTERNS = [
   /(?:^|\/)\.codebuddy\/memory\//,
   /(?:^|\/)\.codex\/temp\//,
   /(?:^|\/)\.codex\/memory\//,
+  /(?:^|\/)\.agents\/memory\//,
   // ★ GATE-5（2026-09-23）：外置「项目记忆」目录（~/{IDE}/projects/<slug>/memory/**）同口径豁免
-  /(?:^|\/)\.(?:codebuddy|claude|cursor|codex)\/projects\/[^/]+\/memory\//,
+  /(?:^|\/)\.(?:codebuddy|claude|cursor|codex|agents)\/projects\/[^/]+\/memory\//,
   /\.bak(?:[-.][\w.-]+)?$/,
   /\.(?:tmp|log|orig|rej|swp|old)$/,
 ];
@@ -469,6 +494,7 @@ const META_WRITE_EXEMPT_PATHS = [
   '.claude/memory/',
   '.cursor/memory/',
   '.codex/memory/',
+  '.agents/memory/',
 ];
 
 /**
@@ -478,7 +504,7 @@ const META_WRITE_EXEMPT_PATHS = [
  * 范围严格限定 `projects/<slug>/memory/`：不放行 `projects/<slug>/` 下其它内容（会话记录 / 转录等）。
  */
 const META_WRITE_EXEMPT_RE = [
-  /(?:^|\/)\.(?:codebuddy|claude|cursor|codex)\/projects\/[^/]+\/memory\//i,
+  /(?:^|\/)\.(?:codebuddy|claude|cursor|codex|agents)\/projects\/[^/]+\/memory\//i,
 ];
 
 /** ★ FIX-11：工作记忆路径判定。排除 Bash 伪路径（`[CMD] …`），
@@ -537,7 +563,7 @@ function isMetaWriteExempt(relPath) {
 // ─────────────────────────────────────────────────────────────────────────
 const MEMORY_QUOTA_LIMIT = 8000;                  // IDE 注入阈值（超 ⇒ 从头部截断，尾部丢失）
 const MEMORY_QUOTA_WARN = 7200;                   // 余量 < 10% 告警线
-const MEMORY_QUOTA_RE = /(?:^|\/)(?:\.codebuddy|\.claude|\.cursor|\.codex)\/memory\/MEMORY\.md$/i;
+const MEMORY_QUOTA_RE = /(?:^|\/)(?:\.codebuddy|\.claude|\.cursor|\.codex|\.agents)\/memory\/MEMORY\.md$/i;
 
 /** UTF-16 码元数（= JS String.length；IDE 截断判定口径）
  *  ★ 禁 `Buffer.byteLength(s,'utf16-le')` —— Node 不认该别名（抛 Unknown encoding），
@@ -751,8 +777,10 @@ const CONC_EXCLUDE_RES = [
   // ★ E-4（2026-09-30-001）：补齐 .cursor/.codex（与 META_WRITE_EXEMPT_PATHS 对齐）
   /(?:^|\/)\.cursor\/memory\//,
   /(?:^|\/)\.codex\/memory\//,
+  // ★ 2026-12-08（方案 D）：`.agents`（deepai-code）侧工作记忆
+  /(?:^|\/)\.agents\/memory\//,
   // ★ E-4：外置「项目记忆」—— 与 META_WRITE_EXEMPT_RE 逐字一致（含 i；concInScope 不做小写归一）
-  /(?:^|\/)\.(?:codebuddy|claude|cursor|codex)\/projects\/[^/]+\/memory\//i,
+  /(?:^|\/)\.(?:codebuddy|claude|cursor|codex|agents)\/projects\/[^/]+\/memory\//i,
   /(?:^|\/)\.codebuddy\/temp\//,
   /(?:^|\/)(?:node_modules|dist|obj|bin|\.vs)\//,
   /\.(?:log|tmp|bak)$/i,
@@ -992,6 +1020,8 @@ const GATE_BYPASS_PATHS = [
   join(PROJECT_DIR, '.claude/hooks/.gate-bypass'),
   join(PROJECT_DIR, '.cursor/hooks/.gate-bypass'),
   join(PROJECT_DIR, '.codex/hooks/.gate-bypass'),
+  // ★ 2026-12-08（方案 D）：deepai-code 宿主侧逃生口（此前 4 候选不含 .agents ⇒ 该侧无开闸通道）
+  join(PROJECT_DIR, '.agents/hooks/.gate-bypass'),
 ];
 /** ★ FIX-12①（2026-09-18）时效逃生口：标记内容可写 `ttlMinutes=N`（按文件 mtime 起算）
  *  或 `expire=ISO8601`；过期即视为不存在（记 BYPASS_EXPIRED）—— 避免“忘了删 ⇒ 永久放行”。
@@ -1623,6 +1653,7 @@ process.exit(0);
 function isE3BuiltinExempt(norm) {
   return [
     '.codebuddy/memory/', '.claude/memory/', '.cursor/memory/', '.codex/memory/',
+    '.agents/memory/',
     '.codebuddy/temp/', '.claude/temp/',
   ].some((pre) => String(norm || '').startsWith(pre));
 }
@@ -2193,7 +2224,7 @@ function otherSideMirrorFace(relPath, tool) {
   const m = /^\.([a-z]+)\/skills\/iteration-workflow\/runtime\/(ACTIVE|[^/]+\.state\.yaml)$/.exec(p);
   if (!m) return null;
   const ide = m[1];
-  if (!['codebuddy', 'claude', 'cursor', 'codex'].includes(ide)) return null;
+  if (!['codebuddy', 'claude', 'cursor', 'codex', 'agents'].includes(ide)) return null;
   if (ide === HOST_IDE) return null;                             // 本侧 ⇒ 不拦
   return { ide, file: m[2] };
 }
@@ -2204,6 +2235,7 @@ function otherSideMirrorFace(relPath, tool) {
  */
 function otherSideStateHint(activeId) {
   if (!HOST_IDE || !activeId) return '';
+  // ★ 2026-12-08（方案 D）：agents 宿主的对侧提示对象 = `.codebuddy`（常驻并存侧；.agents 侧长期为 none 属预期）
   const other = HOST_IDE === 'codebuddy' ? 'claude' : 'codebuddy';
   try {
     const p = join(PROJECT_DIR, '.' + other, REL_RUNTIME, `${activeId}.state.yaml`);

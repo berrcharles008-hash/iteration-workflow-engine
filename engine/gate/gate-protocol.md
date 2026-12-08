@@ -837,7 +837,7 @@ Agent 准备修改 current_phase（M → M+1），且 M 阶段存在 `mandatory:
 | 维度 | 规则 |
 |------|------|
 | 存储 | `$RUNTIME_DIR/write-claims.jsonl`（append-only；读取仅取末 800 行） |
-| 注 | ★ FIX-49：`$RUNTIME_DIR` = **当前宿主侧**（`{IDE}/skills/iteration-workflow/runtime/`，宿主身份三级解析 + 解析失败 fail-closed）；★ CODEX-ADAPTER（2026-12-01）：三级解析中 env 层含 `CODEX_PROJECT_DIR`，`GATE_HOST_IDE` 认 `codex` 及其别名 `codex-cli` / `openai-codex` —— 见 `../state/state-protocol.md §9.0` |
+| 注 | ★ FIX-49：`$RUNTIME_DIR` = **当前宿主侧**（`{IDE}/skills/iteration-workflow/runtime/`，宿主身份三级解析 + 解析失败 fail-closed）；★ CODEX-ADAPTER（2026-12-01）：三级解析中 env 层含 `CODEX_PROJECT_DIR`，`GATE_HOST_IDE` 认 `codex` 及其别名 `codex-cli` / `openai-codex` —— 见 `../state/state-protocol.md §9.0`；★ 方案 D（2026-12-08）：新增第 5 宿主 `agents`（deepai-code，目录 `.agents`，别名 `deepai-code` / `deepai`），逃生口候选与 memory 豁免同批纳入 —— 见同节 |
 | 键 | `(session_id, 项目相对路径)`；`session_id` 取 stdin `session_id` ＞ `CODEBUDDY_SESSION_ID` ＞ `transcript_path` 的 convId 段（三源兜底） |
 | 范围 | 写类工具（`Write` / `Edit`）**全项目**；★ CODEX-ADAPTER（2026-12-01）：Codex `apply_patch` 同样纳入，但按 patch 内**每个文件路径**逐条登记（Add/Update/Move 目标 + Delete 源），任一命中即拦；白名单排除：`runtime/`、`{IDE}/memory/`、`{IDE}/temp/`、`node_modules|dist|obj|bin|.vs`、`*.log|tmp|bak` |
 | 拦 | 他会话在 **TTL 10min** 内写过同一文件 ⇒ 阻止（exit 2），提示先 `read_file` 重读 |

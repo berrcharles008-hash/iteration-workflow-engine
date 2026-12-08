@@ -915,8 +915,10 @@ def _a10_expected(cfg):
     kb = dir_of('paths.kb_dir', 'docs/knowledge-base')
     specs = dir_of('paths.specs_dir', 'docs/requirements')
     self_ref = ['.codebuddy/skills/iteration-workflow/', '.claude/skills/iteration-workflow/',
-                '.cursor/skills/iteration-workflow/', '.codex/skills/iteration-workflow/']
-    mem = ['.codebuddy/memory/', '.claude/memory/']
+                '.cursor/skills/iteration-workflow/', '.codex/skills/iteration-workflow/',
+                # ★ 2026-12-08（方案 D）：deepai-code 宿主（`.agents`）—— 与 exempt-tables.mjs 同序
+                '.agents/skills/iteration-workflow/']
+    mem = ['.codebuddy/memory/', '.claude/memory/', '.agents/memory/']
     files = ['skills/iteration-workflow/project/lessons-learned.md']
     rt = ['ACTIVE', '*.state.yaml']
     return {

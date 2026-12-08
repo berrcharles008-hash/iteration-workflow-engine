@@ -46,6 +46,7 @@
   T27 set-block 块键整块写入（幂等 / 标量、嵌套对象、黑名单拒绝）
   T28 缺块自愈 + defect-add --status 白名单（2026-11-24）
   T29 Codex 宿主：GATE_HOST_IDE / 别名 / .codex 自身位置 / sync 自动发现
+  T30 agents 宿主（deepai-code）：注入 / 别名 / .agents 自身位置 / AGENTS_PROJECT_DIR / sync 自动发现
   T38 连续 10 次 step-complete（无 sleep）：10/10 rc=0 / version+10 / 无 .lock
   T39 owner PID 已死：一次调用回收并 rc=0（不依赖 60s TTL）
   T40 owner PID 存活：rc=2，输出 pid/host
@@ -98,6 +99,8 @@ REL = pathlib.Path('skills') / 'iteration-workflow' / 'runtime'
 CANON_IDE = 'codebuddy'
 OTHER_IDE = 'claude'
 CODEX_IDE = 'codex'
+# ★ 2026-12-08（方案 D）：deepai-code 宿主侧（`.agents`）
+AGENTS_IDE = 'agents'
 
 SEED = '''# 迭代状态文件 — 由 Agent 自动维护，勿手动修改关键字段
 version: 1
@@ -285,6 +288,7 @@ def run(cmd, extra_env=None):
     # ★ FIX-49：清继承的宿主身份源 —— 否则父进程环境（IDE 会话）会改写 SIDE 解析，
     #   用例不可复现。纯靠脚本自身位置层解析（= CANON_IDE）或用例显式注入。
     for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR',
+              'AGENTS_PROJECT_DIR',
               'STATE_APPLY_SIDE',
               # ★ 2026-11-20 F1：真机若设了 IWF_ENGINE_SRC，freeze-set 会把它当引擎源解析 ⇒
               #   commit 随机器而变、anchored 恒 true ⇒ T18/T20 的 anchored:false 分支永远测不到。
@@ -297,9 +301,9 @@ def run(cmd, extra_env=None):
     #   显式钉住本侧；T29 仍用独立 GATE_HOST_IDE/自位置用例覆盖 Codex 宿主。T12b 走独立
     #   subprocess（不经本函数），不受影响。
     host_override = any((extra_env or {}).get(k) for k in
-                        ('GATE_HOST_IDE', 'STATE_APPLY_SIDE', 'CODEX_PROJECT_DIR'))
+                        ('GATE_HOST_IDE', 'STATE_APPLY_SIDE', 'CODEX_PROJECT_DIR', 'AGENTS_PROJECT_DIR'))
     installed_ide = next((p.name.lstrip('.') for p in APPLY.parents
-                          if p.name in ('.codebuddy', '.claude', '.codex')), '')
+                          if p.name in ('.codebuddy', '.claude', '.codex', '.agents')), '')
     if not host_override and installed_ide != CANON_IDE:
         env['STATE_APPLY_SIDE'] = CANON_IDE
     env.update(extra_env or {})
@@ -313,6 +317,7 @@ def run_sync(extra_args=None, extra_env=None):
     env = dict(os.environ)
     env['STATE_APPLY_ROOT'] = str(TESTROOT)
     for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR',
+              'AGENTS_PROJECT_DIR',
               'STATE_APPLY_SIDE'):
         env.pop(k, None)
     env.update(extra_env or {})
@@ -514,6 +519,7 @@ def main():
     env = dict(os.environ)
     env['STATE_APPLY_ROOT'] = str(TESTROOT)
     for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR',
+              'AGENTS_PROJECT_DIR',
               'STATE_APPLY_SIDE'):
         env.pop(k, None)
     p = subprocess.run([sys.executable, str(probe), 'summary', '--text', 'T12b'],
@@ -983,7 +989,7 @@ def main():
     env = dict(os.environ)
     env['STATE_APPLY_ROOT'] = str(TESTROOT)
     for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR',
-              'CODEX_PROJECT_DIR', 'STATE_APPLY_SIDE'):
+              'CODEX_PROJECT_DIR', 'AGENTS_PROJECT_DIR', 'STATE_APPLY_SIDE'):
         env.pop(k, None)
     p = subprocess.run([sys.executable, str(codex_scripts / 'state-apply.py'),
                         'summary', '--text', 'T29 self-location'],
@@ -1018,6 +1024,54 @@ def main():
           and md5(canon_state()) == seed_md5() and md5(other_state()) == seed_md5())
     check('T29f Codex 注入宿主优先于对侧 PROJECT_DIR', ok,
           'rc={} v={}'.format(rc, version_of(side_state(CODEX_IDE))))
+
+    # ── T30（agents 宿主 · 2026-12-08 · 方案 D）：注入 / 别名 / 自身位置 / env / sync 发现 ──
+    setup()
+    ensure_side(AGENTS_IDE)
+    ag = side_state(AGENTS_IDE)
+    rc, out = run(['summary', '--text', 'T30 agents 侧'], {'GATE_HOST_IDE': AGENTS_IDE})
+    ok = (rc == 0 and version_of(ag) == 2 and 'T30 agents 侧' in read(ag)
+          and md5(canon_state()) == seed_md5() and md5(other_state()) == seed_md5())
+    check('T30a GATE_HOST_IDE=agents → 写 .agents，其他侧零触碰', ok,
+          'rc={} v={}'.format(rc, version_of(ag)))
+
+    setup()
+    ensure_side(AGENTS_IDE)
+    rc, out = run(['summary', '--text', 'T30 alias'], {'GATE_HOST_IDE': 'deepai-code'})
+    ok = rc == 0 and version_of(side_state(AGENTS_IDE)) == 2
+    check('T30b GATE_HOST_IDE=deepai-code 别名归一', ok,
+          'rc={} v={}'.format(rc, version_of(side_state(AGENTS_IDE))))
+
+    setup()
+    ensure_side(AGENTS_IDE)
+    ag_scripts = TESTROOT / ('.' + AGENTS_IDE) / REL.parent / 'scripts'
+    ag_scripts.mkdir(parents=True, exist_ok=True)
+    for name in ('state-apply.py', 'validate-state.py'):
+        shutil.copyfile(str(SCRIPTS / name), str(ag_scripts / name))
+    env = dict(os.environ)
+    env['STATE_APPLY_ROOT'] = str(TESTROOT)
+    for k in ('GATE_HOST_IDE', 'CODEBUDDY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR',
+              'CODEX_PROJECT_DIR', 'AGENTS_PROJECT_DIR', 'STATE_APPLY_SIDE'):
+        env.pop(k, None)
+    p = subprocess.run([sys.executable, str(ag_scripts / 'state-apply.py'),
+                        'summary', '--text', 'T30 self-location'],
+                       capture_output=True, cwd=str(PROJECT), env=env)
+    out = ((p.stdout or b'') + (p.stderr or b'')).decode('utf-8', 'replace')
+    ok = (p.returncode == 0 and version_of(ag) == 2 and 'T30 self-location' in read(ag)
+          and md5(canon_state()) == seed_md5() and md5(other_state()) == seed_md5())
+    check('T30c .agents 脚本自身位置 → agents 宿主解析', ok,
+          'rc={} msg={}'.format(p.returncode, out.strip().splitlines()[-1][:80] if out.strip() else ''))
+
+    setup()
+    ensure_side(AGENTS_IDE)
+    rc, out = run(['summary', '--text', 'T30 env'], {'AGENTS_PROJECT_DIR': str(TESTROOT)})
+    ok = rc == 0 and version_of(side_state(AGENTS_IDE)) == 2
+    check('T30d AGENTS_PROJECT_DIR 环境源识别', ok,
+          'rc={} v={}'.format(rc, version_of(side_state(AGENTS_IDE))))
+
+    rc, out = run_sync(['--dry-run', '--text', 'T30 sync discover'])
+    ok = rc == 0 and '.agents' in out
+    check('T30e sync-runtime 自动发现 .agents 侧', ok, 'rc={}'.format(rc))
 
     # ★ M1 回流（A3）：node-spec + resume --assert/--pack（契约 T1/T4/T5/T6a/T7/T8/T9/T10/T11）
     def _spec_hash(text):
