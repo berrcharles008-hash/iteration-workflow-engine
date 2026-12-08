@@ -571,11 +571,12 @@ New-Item .codebuddy\hooks\.qq-notify-off -ItemType File  # 全局静默（含其
 
 | kind | 含义 | 何时用 | 发送策略 |
 |---|---|---|---|
-| `done` | **任务结束** | agent 显式声明（主信号） | 入合并队列（90s / 满 5 条）· 同会话 10min 去重 |
+| `done` | **任务结束** | agent 显式声明（主信号） | 入合并队列（90s / 满 5 条）· 同会话 10min 去重；**属噪音类** |
 | `done --fallback` | **本轮结束**（多步任务可能未完） | `Stop` 钩子兜底（防漏推） | 同上；且「已发过 done」时**跳过**（根治双发） |
-| `fail` | 失败 / 异常（需决策） | 编译失败、hook 报错、任务中断 | **立即发**，不受免打扰限制 |
-| `progress` | 长任务心跳 | 超长任务（>20min）怕被当卡死 | 入合并队列 |
+| `fail` | 失败 / 异常（需决策） | 编译失败、hook 报错、任务中断 | **立即发**，不受静默/免打扰限制 |
+| `progress` | 长任务心跳 | 超长任务（>20min）怕被当卡死 | 入合并队列；**属噪音类** |
 | `decision` | 需你拍板 | **必须**先 `ask.js` 拿到 `#N` | **立即发**；**缺 `--id` 直接报错退出**（机制保障） |
+| `gate` | 不可逆操作单向知会 | 门禁拦截（无 `#N`） | **立即发**，不受静默限制 |
 
 **用不到的场景一律不推**：中间推理、单步完成、纯问答/闲聊静置（watcher 读最后一条 assistant 是否含 `tool_use`，无产出即跳过）。
 
@@ -600,6 +601,34 @@ node tools/qqbot/notify.qqbot.js --kind gate "【不可逆操作 · 已被门禁
 | `heartbeatMs` | `1200000`（20min，`0`=关） | ★ FIX-24：会话持续活跃却久无推送 ⇒ 自动发一条 `progress` 心跳（入合并队列，免打扰顺延） |
 
 **统一静默开关**（与门禁共用，**本出口此前不认**）：`QQ_NOTIFY=0` 或建 `.codebuddy/hooks/.qq-notify-off`；客户端 + 服务 `/notify` 双侧检查。
+
+### ★ REQ-028：静默语义分层（2026-12-08）
+
+**起因**：2026-12-07「静默12h」期间，Gate0 收口的 2 条通知以 `--kind done` 发出被 `MERGE DROP` 丢弃，随后 `--fallback` 又被同会话 10min 去重挡下 ⇒ 业务结果在 QQ 侧完全静默。
+
+**分层口径**：
+
+| 层 | kind | 静默期行为 |
+|:--|:--|:--|
+| 噪音类 | `idle` / `heartbeat` / `progress` / `online` / `offline` / `status` / 无 priority 的 `done` | 丢弃（不入队、不补发） |
+| 业务/必达 | `--priority high` 的任意 kind、`gate`、`decision`、`fail`、`ask` | 照发；静默中直发记 `[SNOOZE BYPASS]` |
+
+**两档静默**（`qqbot-snooze.json` 的 `scope`）：
+
+- `noise`（默认）：只压噪音类；「静默12h」走此档。
+- `all`：连业务也压（旧语义）；口令必须写「**静默全部**12h / 所有 / 一切」。
+- 解除：QQ 回「取消静默」；或删/改 `.codebuddy/temp/qqbot-snooze.json`（**按 mtime 热加载，无需重启**）。
+
+**用法**：
+
+```powershell
+node tools/qqbot/notify.qqbot.js --kind done --priority high --what "Gate0 收口：9/9 步通过"   # 业务结果必达
+node tools/qqbot/notify.qqbot.js --kind progress --what "…"                                  # 噪音，静默期可压
+```
+
+**去重与投递解耦**：`done` 去重状态在发送前写入；若服务回执 `snoozed:true`，客户端**回滚**本次写入（值差 ≤2s 才删），避免「被丢弃一次 ⇒ 10min 内兜底也发不出」。`--priority high` 仍写去重状态（防 fallback 双发），但不检查窗口。
+
+**边界**：`QQ_NOTIFY=0` / `.qq-notify-off` 是**总开关**，仍拦一切（含 high）；`priority` 只绕 snooze，不绕总开关与平台限频。
 
 **不可逆动作强制决策**（`gate-check.mjs`）：拦截原因命中 `svn commit / git push / run_ddl / drop|truncate table / 部署|发布 / 删除文件` ⇒ 不再发普通拦截通知，而是**立即发一条单向知会**（`notify.qqbot.js --kind gate`，detached spawn）。
 ★ 2026-10-28（`TOOL-QQWAIT-2`）改口径：原实现 **spawn `ask.js --kind irreversible --timeoutSec 7200`** 登记成"必答项"，但该登记**无 `command`** ⇒ 用户「确认#N」后什么都不执行、回执却说"开始执行"；答复文件也无任何消费者，2h 后还落一条 `timeout` ⇒ 每条不可逆卡都制造一份「未消费答复」脏数据。现改为**不产生待确认项**的单向通知：无 `#N`、不落答案文件 ⇒ 结构上不存在「无人消费」；用户在 IDE 内确认（QQ 侧回复不再被消费，知会文案已写明）。

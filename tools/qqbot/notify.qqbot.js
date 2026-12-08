@@ -124,11 +124,13 @@ function readSnooze() {
     const j = JSON.parse(fs.readFileSync(path.join(PROJ, String(rel).replace(/\\/g, '/')), 'utf8').replace(/^\uFEFF/, ''));
     const until = Number(j.until || 0);
     if (!until || Date.now() >= until) return null;
-    if (String(j.scope || '') !== 'all') return null;
-    return { scope: 'all', until: until };
+    // ★ REQ-028：noise 档同样压 done/progress（本函数只服务于噪音类的回退直发检查）
+    const scope = String(j.scope || '');
+    if (scope !== 'all' && scope !== 'noise') return null;
+    return { scope: scope, until: until };
   } catch (e) { return null; }
 }
-const KIND_LABEL = { done: '完成', fail: '失败', progress: '进度', decision: '需你确认' };
+const KIND_LABEL = { done: '完成', fail: '失败', progress: '进度', decision: '需你确认', gate: '门禁' };
 const DONE_DEDUPE_MS = 10 * 60 * 1000;   // 同会话「完成类」最小间隔（防 Stop 兜底与显式 done 双发 / 防刷屏）
 
 /** 静默原因（null = 正常发送）：env QQ_NOTIFY=0|off，或 hooks/.qq-notify-off 标记 */
@@ -172,15 +174,25 @@ function saveState(st) {
 function appendNotifyLog(fields) {
   return ledger.append(Object.assign({ phase: 'enqueue' }, fields || {}));
 }
-/** 完成类去重：显式 done 写 `done:<s>`；Stop 兜底（--fallback）只读两者 + 写 `fallback:<s>` */
-function doneDedupe(session, isFallback) {
+/** 完成类去重：显式 done 写 `done:<s>`；Stop 兜底（--fallback）只读两者 + 写 `fallback:<s>`
+ *  ★ REQ-028：第三参 opts.force=true（--priority high）⇒ 只记录不拦截，业务通知不被去重挡下。 */
+function doneDedupe(session, isFallback, opts) {
   const st = loadState(); const now = Date.now(); const s = session || 'unknown';
+  const force = !!(opts && opts.force);
   const lastDone = st['done:' + s] || 0, lastFb = st['fallback:' + s] || 0;
   if (isFallback) {
-    if (now - lastDone < DONE_DEDUPE_MS || now - lastFb < DONE_DEDUPE_MS) return true;
+    if (!force && (now - lastDone < DONE_DEDUPE_MS || now - lastFb < DONE_DEDUPE_MS)) return true;
     st['fallback:' + s] = now;
   } else st['done:' + s] = now;
   saveState(st); return false;
+}
+/** ★ REQ-028：服务回执 snoozed ⇒ 回滚本次写入的 done 去重键（仅当值≈本次写入时刻，防并发误删） */
+function rollbackDoneDedupe(session, at) {
+  const st = loadState(); const k = 'done:' + (session || 'unknown');
+  if (st[k] && Math.abs(Number(st[k]) - Number(at)) <= 2000) {
+    delete st[k]; saveState(st); return true;
+  }
+  return false;
 }
 
 // 判断本轮是否有实质产出（工具调用），避免纯闲聊也推送。
@@ -322,6 +334,9 @@ if (require.main === module) (async () => {
   const argv = process.argv;
   const argOf = (k) => { const i = argv.indexOf(k); return i >= 0 ? String(argv[i + 1] || '') : ''; };
   const kind = (argOf('--kind') || 'done').toLowerCase();
+  // ★ REQ-028：业务通知显式放行 —— high ⇒ 不入合并队列、静默不拦（仍受全局 muted 开关）
+  const priority = (argOf('--priority') || 'normal').toLowerCase();
+  const isHigh = priority === 'high';
   const isFallback = argv.indexOf('--fallback') >= 0;      // Stop 钩子兜底（语义 ≠ 任务结束）
   const dryRun = argv.indexOf('--dry-run') >= 0;           // ★ FIX-22：只渲染不发送（自测用，不写去重状态）
   const sess = argOf('--session') || sessionKey();
@@ -335,7 +350,8 @@ if (require.main === module) (async () => {
   const muted = mutedReason();
   if (muted) { console.log('[SKIP] QQ 推送已静默（' + muted + '） kind=' + kind); process.exit(0); }
   // ③ 完成类去重（Stop 兜底在「已发过 done」或「10 分钟内已兜过」时跳过 ⇒ 根治双发）
-  if (kind === 'done' && !dryRun && doneDedupe(sess, isFallback)) {
+  const dedupeAt = Date.now();   // ★ REQ-028：记录本次写入时刻，供 snoozed 回执时回滚
+  if (kind === 'done' && !dryRun && doneDedupe(sess, isFallback, { force: isHigh })) {
     console.log('[SKIP] 同会话 10 分钟内已推送过完成通知（session=' + (sess || 'unknown') + '）'); process.exit(0);
   }
   if (shouldSkip()) { console.log('[SKIP] 本轮无工具调用（纯问答），不推送'); process.exit(0); }
@@ -405,13 +421,17 @@ if (require.main === module) (async () => {
   const ref = ledger.makeRef();
   try {
     // ★ FIX-17：优先经合并服务统一出口（复用长连接 token，根治多进程抢 token 互踢导致的 401）
-    const via = await tryViaService(msg, { kind, session: sess, fallback: isFallback, ref: ref, what: logWhat });
+    const via = await tryViaService(msg, { kind, session: sess, fallback: isFallback, ref: ref, what: logWhat, priority: priority });
     const b = via.body || null;
     if (b && b.muted === true) {
       console.log('[SKIP] 服务侧免打扰，未记录台账（ref=' + ref + '）');
       return;
     }
     if (b && (b.snoozed === true || b.queued === false)) {
+      // ★ REQ-028：被静默丢弃 ≠ 已推送 ⇒ 回滚本次 done 去重键，避免后续 fallback 被 10min 窗口锁死
+      if (kind === 'done' && rollbackDoneDedupe(sess, dedupeAt)) {
+        console.log('[SNOOZE ROLLBACK] 已回滚完成去重（ref=' + ref + '）');
+      }
       console.log('[SKIP] 服务侧未入队（snoozed/queue-off）ref=' + ref + ' ' + JSON.stringify(b));
       return;
     }
@@ -447,8 +467,8 @@ if (require.main === module) (async () => {
       console.error('[ERR] 服务不可用且本机无凭据，无法发送：' + (via.raw || ''));
       process.exit(1);
     }
-    // ★ SNOOZE-B：回退直发前查静默（服务不可用也不能在静默期打扰）
-    if (kind === 'done' || kind === 'progress') {
+    // ★ SNOOZE-B + ★ REQ-028：回退直发前查静默；high（业务通知）与直发类（fail/decision/gate）不查
+    if (!isHigh && (kind === 'done' || kind === 'progress')) {
       const sn = readSnooze();
       if (sn) {
         console.log('[SKIP] 静默中（all 至 ' + new Date(sn.until).toLocaleString() + '）kind=' + kind
@@ -482,6 +502,7 @@ if (require.main === module) (async () => {
 
 module.exports = {
   renderStructured, mutedReason, KIND_LABEL, doneDedupe, sessionKey, readSnooze,   // ★ SNOOZE-B：导出供离线自测
+  rollbackDoneDedupe,   // ★ REQ-028：snoozed 回执回滚去重（供自测）
   // ★ FIX-22：供 qqbot-service.js（心跳/静置）复用「具体事项」推断
   readRecentToolCalls, inferWhat, tooVague, iterationStep,
   appendNotifyLog,   // ★ REQ-009：推送台账（append-only，fail-open）

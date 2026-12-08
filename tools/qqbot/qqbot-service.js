@@ -287,17 +287,17 @@ async function getToken(force) {
   return token;
 }
 /**
- * ★ SNOOZE-B（2026-10-20 用户拍板）：统一发送出口的静默门 —— **只对显式传 kind 的噪音类生效**。
- *   白名单式设计：不传 kind（ask / decision / gate / 各类交互回执）⇒ 一律照发，
- *   结构上不可能被静默误杀（"需要用户回话的消息不该被静默"是硬约束）。
- *   kind='idle' ⇒ 受任一 scope 的静默约束（idle / all）；其它 kind ⇒ 仅受 scope=all 约束。
+ * ★ SNOOZE-B（2026-10-20 用户拍板）+ ★ REQ-028（2026-12-08）：统一发送出口的静默门。
+ *   分层判据：**只对噪音类 kind 生效**（isNoiseKind）；业务/确认/门禁/失败一律照发。
+ *   不传 kind（ask / decision / gate / 各类交互回执）⇒ 结构上永远不被静默误杀。
+ *   kind='idle' ⇒ 受任一档静默约束；其它噪音 kind ⇒ 受 noise / all 档约束。
  *   返回 200（而非抛错）：调用方视为"已处理"，不会重试、不会污染状态。
  */
 async function send(content, kind) {
-  if (kind) {
-    const sn = (kind === 'idle') ? snoozeActive('idle') : snoozeActive('all');
+  if (kind && isNoiseKind(kind)) {
+    const sn = (kind === 'idle') ? snoozeActive('idle') : snoozeActive('noise');
     if (sn) {
-      log('[SEND SKIP] snooze kind=' + kind + ' remainSec=' + Math.round((sn.until - Date.now()) / 1000));
+      log('[SEND SKIP] snooze kind=' + kind + ' scope=' + sn.scope + ' remainSec=' + Math.round((sn.until - Date.now()) / 1000));
       return 200;
     }
   }
@@ -420,27 +420,43 @@ const SNOOZE_INTENT_RE = /(静默|免打扰|勿扰|别提醒|不要提醒|不再
 const SNOOZE_DUR_RE = /(\d+(?:\.\d+)?)\s*(个小时|小时|个?分钟|hrs|hr|hours|hour|mins|min|h|m)/i;
 const SNOOZE_ALL_RE = /(全部|所有|一切|统统)/;
 const SNOOZE_CLEAR_RE = /^(取消|解除|恢复)(静默|提醒|免打扰|勿扰)$/;
-const SNOOZE = { until: 0, scope: '', raw: '', setAt: 0, loaded: false };
+// ★ REQ-028（2026-12-08 用户裁定）：静默分层 —— 只压**噪音类**；业务通知走 --priority high 放行。
+//   口径：噪音 = 心跳 / 进度 / 上下线 / 静置邀请 / 状态 / 无 priority 的完成；确认、门禁、失败永远放行。
+const SNOOZE_NOISE_KINDS = new Set(['idle', 'heartbeat', 'progress', 'online', 'offline', 'status', 'done']);
+function isNoiseKind(kind) { return !!kind && SNOOZE_NOISE_KINDS.has(String(kind).toLowerCase()); }
+const SNOOZE = { until: 0, scope: '', raw: '', setAt: 0, loaded: false, mtimeMs: 0 };
 function snoozeFilePath() {
   const rel = (cfg.watcher && cfg.watcher.snoozeFile) || '.codebuddy/temp/qqbot-snooze.json';
   return path.join(PROJ_ROOT, rel.split(String.fromCharCode(92)).join('/'));
 }
 function loadSnooze() {
-  if (SNOOZE.loaded) return;
+  // ★ REQ-028：按文件 mtime 热加载 —— Agent / 运维改盘后即时生效，不再需要重启服务
+  const f = snoozeFilePath();
+  let mt = 0;
+  try { mt = fs.statSync(f).mtimeMs; } catch (e) { mt = 0; }
+  if (SNOOZE.loaded && mt === SNOOZE.mtimeMs) return;
   SNOOZE.loaded = true;
+  SNOOZE.mtimeMs = mt;
+  if (!mt) {
+    // 文件不存在（删除 = 解除静默）
+    SNOOZE.until = 0; SNOOZE.scope = ''; SNOOZE.raw = ''; SNOOZE.setAt = 0;
+    return;
+  }
   try {
-    const j = JSON.parse(fs.readFileSync(snoozeFilePath(), 'utf8').replace(/^\uFEFF/, ''));
+    const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
     SNOOZE.until = Number(j.until || 0);
     SNOOZE.scope = String(j.scope || '');
     SNOOZE.raw = String(j.raw || '');
     SNOOZE.setAt = Number(j.setAt || 0);
-  } catch (e) { /* 无文件 / 解析失败 ⇒ 视为未静默（fail-open） */ }
+  } catch (e) { /* 解析失败 ⇒ 视为未静默（fail-open） */ }
 }
 function saveSnooze() {
   try {
     const f = snoozeFilePath();
     fs.mkdirSync(path.dirname(f), { recursive: true });
     fs.writeFileSync(f, JSON.stringify({ until: SNOOZE.until, scope: SNOOZE.scope, raw: SNOOZE.raw, setAt: SNOOZE.setAt }), 'utf8');
+    // ★ REQ-028：写盘后同步缓存 mtime，避免下次检查把自家写入当外部变更
+    try { SNOOZE.loaded = true; SNOOZE.mtimeMs = fs.statSync(f).mtimeMs; } catch (e) { /* 取不到 mtime 时下次重读，无害 */ }
   } catch (e) { log('[SNOOZE WARN] 落盘失败（仅内存生效）：' + e.message); }
 }
 /**
@@ -456,14 +472,13 @@ function parseSnooze(text) {
   const max = Number(cfgW.snoozeMaxSec || 86400);
   const def = Number(cfgW.snoozeDefaultSec || 3600);
   const m = s.match(SNOOZE_DUR_RE);
+  // ★ REQ-028：默认 scope='noise'（只压噪音类）；「静默全部/所有xxh」才升为 all（连业务也压，旧语义）。
+  const scope = SNOOZE_ALL_RE.test(s.replace(/\s+/g, '')) ? 'all' : 'noise';
   if (!m) {
     // ★ 无时长 ⇒ 仅当**整条消息就是一个静默词**时用默认时长（防「静默安装 / 静默失败 / 静默重试」等
     //   技术用语被误当指令；用户口径要求的是「xxh / xxmin」形式）
     if (!/^(全部|所有|一切|统统)?(静默|免打扰|勿扰|snooze)$/i.test(s.replace(/\s+/g, ''))) return null;
-    // ★ SNOOZE-B（2026-10-20 用户拍板）：默认 scope 由 idle 改为 all —— 用户口径 =「静默就是别打扰我，
-    //   但需要我回话的 #N 必须照发」。all 的语义 = 静默全部**噪音类**（由 send(content, kind) 白名单控制）；
-    //   确认类调用不传 kind ⇒ 结构上永远照发。SNOOZE_ALL_RE 保留仅为兼容「静默全部xxh」写法（结果相同）。
-    return { action: 'set', sec: def, scope: 'all', raw: String(text || '').trim(), capped: false };
+    return { action: 'set', sec: def, scope: scope, raw: String(text || '').trim(), capped: false };
   }
   const n = parseFloat(m[1]);
   if (!(n > 0)) return null;
@@ -473,12 +488,12 @@ function parseSnooze(text) {
   if (!(sec > 0)) sec = def;
   let capped = false;
   if (sec > max) { sec = max; capped = true; }
-  return { action: 'set', sec: sec, scope: 'all', raw: String(text || '').trim(), capped: capped };   // ★ SNOOZE-B：同上，默认 all
+  return { action: 'set', sec: sec, scope: scope, raw: String(text || '').trim(), capped: capped };
 }
 function setSnooze(sec, scope, raw) {
   loadSnooze();
   SNOOZE.until = Date.now() + sec * 1000;
-  SNOOZE.scope = scope || 'idle';
+  SNOOZE.scope = scope || 'noise';   // ★ REQ-028：默认只压噪音
   SNOOZE.raw = raw || '';
   SNOOZE.setAt = Date.now();
   saveSnooze();
@@ -489,6 +504,10 @@ function snoozeActive(scope) {
   loadSnooze();
   if (!SNOOZE.until || Date.now() >= SNOOZE.until) return null;
   if (SNOOZE.scope === 'all') return { scope: 'all', until: SNOOZE.until };
+  // ★ REQ-028：noise 档 —— 只对噪音判定生效；idle 属噪音
+  if (SNOOZE.scope === 'noise') {
+    return (scope === 'noise' || scope === 'idle') ? { scope: 'noise', until: SNOOZE.until } : null;
+  }
   return scope === 'idle' ? { scope: 'idle', until: SNOOZE.until } : null;
 }
 /** 人类可读「至 HH:MM（剩余 xx min）」 */
@@ -529,8 +548,8 @@ function renderMergeText(items) {
 function enqueueMerge(meta) {
   const now = Date.now();
   const m = meta || {};
-  // ★ SNOOZE-B：静默期**直接丢弃、不入队** —— 否则静默窗口内积压，到期一次性汇总刷屏（用户实测痛点）。
-  if (snoozeActive('all')) {
+  // ★ SNOOZE-B + ★ REQ-028：静默期**噪音类**直接丢弃、不入队（防到期刷屏）；非噪音永不丢。
+  if (isNoiseKind(m.kind) && snoozeActive('noise')) {
     log('[MERGE DROP] snooze kind=' + m.kind + '（静默期不入队）');
     return false;
   }
@@ -546,8 +565,8 @@ function flushMerge(force) {
   const win = NCFG().mergeWindowMs || 90000;
   if (!force && Date.now() - MERGE.firstAt < win) return;
   if (inQuietHours()) return;                    // 免打扰：等时段结束（fail/decision 不入队，不受此限）
-  // ★ SNOOZE-B：覆盖「入队后、flush 前才进入静默」的窗口 ⇒ 整批丢弃（不补发，防到期刷屏）
-  if (snoozeActive('all')) {
+  // ★ SNOOZE-B + ★ REQ-028：覆盖「入队后、flush 前才进入静默」的窗口 ⇒ 噪音批丢弃（不补发，防到期刷屏）
+  if (snoozeActive('noise')) {
     const n0 = MERGE.items.length;
     MERGE.items = []; MERGE.firstAt = 0;
     log('[MERGE DROP] snooze flush n=' + n0 + '（丢弃未发批次）');
@@ -3359,16 +3378,24 @@ function startHttp() {
           res.end(JSON.stringify({ ok: true, muted: true })); return;
         }
         const kind = String((data && data.kind) || 'done').toLowerCase();
+        // ★ REQ-028：业务通知用 priority=high 显式放行 —— 不入合并队列、静默不拦（仍受全局 muted 开关约束）
+        const isHigh = String((data && data.priority) || 'normal').toLowerCase() === 'high';
         // ★ REQ-009b：链路 id / 台账摘要 —— 入队与直发共用同一 ref（客户端事后 verify 也用它）
         const ref = data.ref || newRef();
         const what = String(data.what || content).replace(/\s+/g, ' ').slice(0, 120);
         const sess = data.session || '';
-        // fail / decision 立即发（要人马上知道 / 要人拍板）；其余入合并队列
-        if (kind === 'done' || kind === 'progress') {
+        // fail / decision 立即发（要人马上知道 / 要人拍板）；done/progress 默认入合并队列（high 直发）
+        if (!isHigh && (kind === 'done' || kind === 'progress')) {
           // ★ SNOOZE-B：静默期 enqueueMerge 返回 false（不入队、不补发）⇒ 回执如实标记 snoozed
           const queued = enqueueMerge({ ref, kind, content, session: sess, what });
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: true, queued: queued, snoozed: !queued, kind, ref })); return;
+          res.end(JSON.stringify({ ok: true, queued: queued, snoozed: !queued, kind, ref, bypass: false })); return;
+        }
+        // ★ REQ-028：静默中放行业务通知必须留审计痕迹（便于回答「为什么静默期还有消息」）
+        const snH = snoozeActive('noise');
+        const bypass = !!(isHigh && snH);
+        if (bypass) {
+          log('[SNOOZE BYPASS] kind=' + kind + ' scope=' + snH.scope + ' remainSec=' + Math.round((snH.until - Date.now()) / 1000) + ' ref=' + ref);
         }
         sendEx(content)
           .then((r) => {
@@ -3376,16 +3403,16 @@ function startHttp() {
             const ok = st === 200;
             const mid = (ok && json && json.id) ? String(json.id) : '';
             const errcode = ok ? '' : ((json && json.code) || st);
-            log('[NOTIFY] HTTP ' + st + ' kind=' + kind + ' ref=' + ref + ' len=' + content.length);
+            log('[NOTIFY] HTTP ' + st + ' kind=' + kind + ' ref=' + ref + ' len=' + content.length + (isHigh ? ' priority=high' : ''));
             // 直发分支**不写台账**：客户端 notify.qqbot.js 已按回执写 phase='terminal' 行（避免同 ref 重复行）
             res.writeHead(ok ? 200 : 502, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: ok, status: st, kind, ref, errcode, message_id: mid }));
+            res.end(JSON.stringify({ ok: ok, status: st, kind, ref, errcode, message_id: mid, bypass: bypass }));
           })
           .catch((e) => {
             log('[NOTIFY ERR] ' + e.message);
             // 502 也回 JSON（旧逻辑回纯文本，客户端拿不到 status ⇒ 无法判定是否回退直发）
             res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: false, status: 0, kind, ref, errcode: 'EXCEPTION', message_id: '' }));
+            res.end(JSON.stringify({ ok: false, status: 0, kind, ref, errcode: 'EXCEPTION', message_id: '', bypass: bypass }));
           });
       });
       return;
