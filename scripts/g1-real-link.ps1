@@ -167,10 +167,11 @@ if (-not $hosts.api_6337) {
     $line = ($r.out -split "`n") | Where-Object { $_ -match 'api-verify|m2a-evidence' } | Select-Object -Last 1
     if ($line) { $ev = ([string]$line).Trim() }
     # Gate 3（#100）：从 api-verify 汇总行取链式步数/整体结论；单步用例回退为 1 / (rc=0)
-    $m = [regex]::Match($verifyOut, 'steps=(\d+)\s+all_steps_pass=(true|false)')
+    # ★ #103（2026-12-09）：api-verify 输出 `all_steps_pass=True`（首字母大写），旧正则区分大小写 ⇒ 恒不匹配
+    $m = [regex]::Match($verifyOut, 'steps=(\d+)\s+all_steps_pass=(true|false)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     if ($m.Success) {
         $stepsTotal = [int]$m.Groups[1].Value
-        $allStepsPass = ($m.Groups[2].Value -eq 'true')
+        $allStepsPass = ($m.Groups[2].Value.ToLowerInvariant() -eq 'true')
     } else {
         $stepsTotal = 1
         $allStepsPass = ($apiRc -eq 0)
