@@ -1812,3 +1812,82 @@ node log-archive.js [--retention 90] [--max-log-bytes 1048576] [--dry-run] [--js
 ### `watchdog.log` 的 BOM 例外
 
 `watchdog.log` 存量段可能**无 BOM**（UTF-8 无签名），PowerShell 5.1 下直接 `Get-Content` 读中文会乱码，看起来像日志损坏；**轮转 / 新建后的文件由写入方自动补 BOM**，可正常显示。查历史段请用 `Get-Content -Encoding UTF8`、VS Code 或 `node` 读取。
+
+## ★ REQ-029：确认卡投递可观测（2026-12-10）
+
+### 背景：为什么 ask 以前"永远成功"
+
+`registerRequest()` 末段原来是：
+
+```js
+send(text).then((st) => log('[ASK #' + id + '] HTTP ' + st))
+```
+
+`send()` 内部 `return r.status` —— 把 `sendEx()` 已经解析好的响应体丢了。于是：
+
+- 平台回 `HTTP 200` + `{"code": 11244}`（频控/风控）⇒ 日志仍打印 `HTTP 200`
+- 平台回 `HTTP 200` 但没有 `id` ⇒ 同样是"成功"
+- ask 路径**从不写台账** ⇒ 事后没有任何对账依据
+
+2026-12-09 10:09~10:31 三张确认卡（`#2`/`#3`/`#4`）因此全部静默丢失，用户一张没收到，Agent 一路在等。
+
+### 判定口径：`judgeDelivery()`
+
+| 响应 | state | errcode | 台账 status |
+|:--|:--|:--|:--|
+| 非 200 | `failed` | `json.code` 或 HTTP 状态 | `failed` |
+| 200 且 `body.code` 非零 | `failed` | `body.code` | `failed` |
+| 200 且有 `id` | `success` | `null` | `delivered` |
+| 200 且无 `id` 无 `code` | `unverified` | `NO_MSG_ID` | `unknown` |
+| 抛异常 / 超时（`.catch` 分支唯一负责） | `unverified` | `EXCEPTION` | `unknown` |
+
+落台账**只用 REQ-021 的三态词表**（`delivered` / `unknown` / `failed`），不新增第四态 —— 新增会让 `notify-log.js --stats` 与 hub 静默漏计。
+
+### ask 路径现在会写台账
+
+每次 ask 推送在 `runtime/notify-log.jsonl` 落一行（`phase=terminal`，带 `ref` / `message_id` / `errcode`）：
+
+```
+[ASK #12] HTTP 200 judgment=success errcode=- id=ROBOT1.0_xxx
+[ASK #13] HTTP 200 judgment=failed errcode=11244 id=-
+[ASK #14] HTTP 200 judgment=unverified errcode=NO_MSG_ID id=-
+```
+
+`GET /pending` 的每一项现在多两个字段：`ref`（与台账/答案对账）与 `delivery`（`{state,errcode,messageId}`，发送未落定时为 `null`）。conversation-hub 的对话流会忽略它们，不影响现有渲染。
+
+客户端的配套行为（`ask.js`）：登记后延时轮询 `/pending` 最多 2 次取 `delivery`，`failed` 时向 stderr 打 `[WARN] 确认卡投递失败 #N errcode=…`。**不改退出码、不改 5s 登记超时**；查不到（`null`）不视为失败。
+
+### 自检探针：`--probe`（默认为 dry）
+
+```
+node tools/qqbot/ask.js --probe            # dry：只验 token / WS，不发消息、不占配额
+node tools/qqbot/ask.js --probe --send     # 真发 1 条探针消息，走与真实卡相同的出口
+node tools/qqbot/ask.js --probe --json     # 机读
+```
+
+服务端对应 `POST /probe`（与 `/request`、`/pending`、`/notify` 同款 `httpKey` 校验，配置为空时跳过）：
+
+```json
+{ "ok": true, "dry": true, "verdict": "healthy",
+  "token": { "state": "ok", "ageSec": 1234 }, "ws": "connected" }
+```
+
+- `verdict`：`token` 非 `ok` ⇒ `broken`；`ws` 未连 ⇒ `degraded`；`--send` 且 `failed` ⇒ `broken`；`unverified` ⇒ `degraded`。
+- **注意与本文档其它处的 `--probe` 区分**：那些是服务端渲染/自检的探针，本节的 `--probe` 是 `ask.js` 的客户端通道自检。
+- dry 只调 `getToken()`：80 分钟内命中缓存（**零网络**），缓存过期时会真取一次并覆写内存 token —— 所以「dry 绝对无副作用」不成立，但**绝不发消息**。
+
+### `push.stackWarn`：堆卡告警
+
+同 `session` 已有 `status='pending'` 的 `ask`/`decision` 时，登记会记一行：
+
+```
+[ASK STACK] 同会话已有 #12 未答复（kind=decision）→ 本次 #13
+```
+
+**只告警不拦**（拒绝登记会让 `ask.js` 拿不到 `#id`，模型只会退化成重试、产生更多卡）。关闭方式：`daemon.config.json` 加 `"push": { "stackWarn": false }`。
+
+### 已知边界
+
+- **不承诺送达**：若根因是平台频控/风控，本模块只能做到「失败可见 + 不静默」，不承诺消息一定到达。
+- **`/notify` 的 200+code 现在按失败回 502**：会让 `notify.qqbot.js` 回退直发，存在重复消息可能；日志会打 `[NOTIFY DEGRADED]` 便于识别。
+- **限频阈值未定**：`push.minGapMs` 未实现 —— 阈值须由台账里的 `errcode` 标定，不能凭间隔猜（同日 104s 失败、4h 后成功，任何秒数都不自洽）。

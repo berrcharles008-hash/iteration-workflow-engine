@@ -264,17 +264,30 @@ if (!OPENID) { log('缺少 openid（--openid、QQ_BOT_OPENID、qqbot.creds.json.
 const mask = (s) => (s ? String(s).slice(0, 6) + '***' : '(空)');
 
 // ── 共享 token / send ────────────────────────────────────────
-function postJson(host, p, data, headers) {
+function postJson(host, p, data, headers, timeoutMs) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify(data);
+    // ★ REQ-029：给 postJson 加时间上限 —— 此前无任何超时，平台不回应时 Promise 永挂，
+    //   registerRequest 的发送旁路既不落日志也不落台账（比"假 200"更难查）。
+    //   ★ 超时必须 reject（不是 resolve {status:0}）：56 处 .catch、flushMerge 的 catch 分支、
+    //     /notify 的 catch、以及 29 处裸调用依赖的 unhandledRejection 都靠 reject 感知失败，
+    //     改成 resolve 会把「未知」翻转成「失败」并改变 /notify 的 errcode 类型。
+    const limit = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
+    let settled = false;
+    const succeed = (v) => { if (settled) return; settled = true; clearTimeout(timer); resolve(v); };
+    const fail = (e) => { if (settled) return; settled = true; clearTimeout(timer); reject(e); };
+    const timer = setTimeout(() => {
+      fail(new Error('ETIMEDOUT'));
+      try { req.destroy(); } catch (e) {}
+    }, limit);
     const req = https.request({
       hostname: host, path: p, method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, headers || {})
     }, res => {
       let d = ''; res.on('data', c => d += c);
-      res.on('end', () => { let j = null; try { j = JSON.parse(d); } catch (e) {} resolve({ status: res.statusCode, json: j, raw: d }); });
+      res.on('end', () => { let j = null; try { j = JSON.parse(d); } catch (e) {} succeed({ status: res.statusCode, json: j, raw: d }); });
     });
-    req.on('error', reject); req.write(body); req.end();
+    req.on('error', fail); req.write(body); req.end();
   });
 }
 let token = null, tokenAt = 0;
@@ -303,6 +316,32 @@ async function send(content, kind) {
   }
   const r = await sendEx(content);
   return r.status;   // ★ 硬约束：对外仍是 number（约 90 处调用依赖）
+}
+/**
+ * ★ REQ-029：投递判定「唯一口径」—— 把 flushMerge 已跑通的三态抽成函数。
+ *   ★ 入参只有 {status, json}，**纯函数、不处理异常**：异常/超时由调用方的 .catch 唯一负责
+ *     （落 {state:'unverified', errcode:'EXCEPTION'} + 台账 unknown/'EXCEPTION'），两者禁止双写。
+ *   判据（自上而下短路，与 /notify 旧口径的差别就在第 2 条）：
+ *     非 200                              ⇒ failed（errcode = json.code 或 HTTP 状态）
+ *     200 且 body.code 非零               ⇒ failed（★ 旧口径把这种当成功，是本次的盲区）
+ *     200 且有 id                          ⇒ success（message_id）
+ *     200 且无 id 无 code（含 body 非 JSON）⇒ unverified（NO_MSG_ID）
+ *   落台账只用 REQ-021 冻结的三态：success→delivered / unverified→unknown / failed→failed。
+ */
+function judgeDelivery(r) {
+  const st = r && r.status;
+  const json = (r && r.json) || null;
+  const code = (json && json.code != null && json.code !== '') ? json.code : null;
+  if (st !== 200) return { state: 'failed', errcode: code != null ? code : st, messageId: '' };
+  if (code != null && Number(code) !== 0) return { state: 'failed', errcode: code, messageId: '' };
+  if (json && json.id) return { state: 'success', errcode: null, messageId: String(json.id) };
+  return { state: 'unverified', errcode: 'NO_MSG_ID', messageId: '' };
+}
+/** judgeDelivery 的 state → 台账 status（REQ-021 三态词表，不新增第四态） */
+function ledgerStatusOf(state) {
+  if (state === 'success') return 'delivered';
+  if (state === 'failed') return 'failed';
+  return 'unknown';
 }
 /**
  * ★ T2-1：发送原语 —— **不接收 kind、不过静默门**，返回 {status, json}（供台账取 message_id）。
@@ -1826,7 +1865,10 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
     basis: String(o.basis || '').slice(0, 1200),               // ★ 方式2d：内联拍板依据（与 docPath 可并存；空 ⇒ 不渲染）
     originPrompt: '',                                          // ★ FIX-31：接管时保留原题面（doFreeReply/doChoice 填充）
     replyLabel: '',                                            // ★ FIX-31：接管文件里的「你的回复」（取代硬编码）
-    createdAt: Date.now(), status: 'pending', timer: null };
+    createdAt: Date.now(), status: 'pending', timer: null,
+    // ★ REQ-029：投递可观测 —— ref 是台账/答案对账的唯一定位键；delivery 由发送旁路写入，
+    //   供 /pending 同步读取（JS 无法同步查询 Promise 状态，所以必须落成字段）。
+    ref: newRef(), delivery: null };
   // ★ FIX-28：把「确认后会发生什么」讲清楚 —— 此前 QQ 只说「回确认#N 由新会话接管」，
   //   却不说明接管后会执行什么（用户实测：#3 完全没有内容说明，回复确认等于盲签）。
   //   摘要来源：显式 handoffBrief（idle 项由 config.watcher.handoffBrief 提供一句话口径）> handoffPrompt 首行。
@@ -1854,11 +1896,58 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
       logInbox({ taskId: id, result: 'expired' });
     }
   }, t);
+  // ★ REQ-029（stackWarn）：同会话已有「未答复」的 ask/decision ⇒ 只告警不拦。
+  //   动因：2026-12-09 10:09~10:31 三张卡全部没送到，Agent 毫不知情地继续堆卡，最后 3 个确认门一起超时。
+  //   为什么不拦（拒登记）：ask.js 拿不到 #id 就无法进入等待，模型会退化成重试 ⇒ 产生更多卡。
+  try {
+    const sw = !(cfg.push && cfg.push.stackWarn === false);
+    if (sw && rec.session && rec.kind !== 'idle') {
+      for (const prev of pending.values()) {
+        if (prev && prev.id !== id && prev.session === rec.session && prev.status === 'pending'
+            && (prev.kind === 'ask' || prev.kind === 'decision')) {
+          log('[ASK STACK] 同会话已有 #' + prev.id + ' 未答复（kind=' + (prev.kind || '-') + '）→ 本次 #' + id);
+          break;
+        }
+      }
+    }
+  } catch (e) { /* fail-open：告警失败不得影响登记 */ }
   pending.set(id, rec);
   // ★ FIX-29：待确认消息统一加 🔔 前缀；★ FIX-30/31：统一结构化渲染
   //   （来源标记 + 问题句 + 选项→后果对照 + 前置条件/有效期；取代原二元文案内联拼接）
   const text = renderRequestText(rec);
-  send(text).then((st) => log('[ASK #' + id + '] HTTP ' + st)).catch((e) => log('[ASK ERR] ' + e.message));
+  // ★ REQ-029：ask 路径接上「判定 + 落台账」两条断点（此前 send() 丢弃 json ⇒ 日志只有裸 200）。
+  //   结果写入 rec.delivery 供 /pending 同步读；Promise 挂 rec.sendPromise 便于测试/排障。
+  rec.sendPromise = sendEx(text)
+    .then((r) => {
+      const d = judgeDelivery(r);
+      rec.delivery = d;
+      log('[ASK #' + id + '] HTTP ' + (r && r.status) + ' judgment=' + d.state
+        + ' errcode=' + (d.errcode == null ? '-' : d.errcode)
+        + ' id=' + (d.messageId || '-'));
+      try {
+        ledger.append({
+          kind: rec.kind, session: rec.session || '', what: String(text || '').replace(/\s+/g, ' ').slice(0, 120),
+          via: 'service', status: ledgerStatusOf(d.state),
+          errcode: d.errcode == null ? null : d.errcode,
+          message_id: d.messageId || null, ref: rec.ref || null, phase: 'terminal'
+        });
+      } catch (e) { log('[LEDGER ERR] ' + (e && e.message ? e.message : e)); }
+      return d;
+    })
+    .catch((e) => {
+      // ★ 异常唯一归属在这里（judgeDelivery 只管 {status,json}，不与本分支双写）
+      const d = { state: 'unverified', errcode: 'EXCEPTION', messageId: '' };
+      rec.delivery = d;
+      log('[ASK ERR] #' + id + ' ' + (e && e.message ? e.message : e));
+      try {
+        ledger.append({
+          kind: rec.kind, session: rec.session || '', what: String(text || '').replace(/\s+/g, ' ').slice(0, 120),
+          via: 'service', status: 'unknown', errcode: 'EXCEPTION',
+          message_id: null, ref: rec.ref || null, phase: 'terminal'
+        });
+      } catch (e2) { /* fail-open */ }
+      return d;
+    });
   return id;
 }
 // ★ 档3 兼容：中文输入法常打出全角「＃」与全角数字 —— 先归一化再解析
@@ -3293,7 +3382,9 @@ function startHttp() {
       // ★ FIX-31：一并返回 options/recommend/timeoutMs（排查"选择题到底传没传进来"）
       res.end(JSON.stringify([...pending.values()].map((p) => ({ id: p.id, status: p.status, prompt: p.prompt,
         kind: p.kind || '', options: p.options || [], recommend: p.recommend || '', timeoutMs: p.timeoutMs || 0,
-        session: p.session || '', createdAt: p.createdAt || 0 }))));   // ★ session-hub v2：对话流需 session + 登记时间
+        session: p.session || '', createdAt: p.createdAt || 0,
+        // ★ REQ-029：投递状态 + 对账键（hub 的 dialogFlow 只解构已知键，多余字段不影响渲染）
+        ref: p.ref || null, delivery: p.delivery || null }))));   // ★ session-hub v2：对话流需 session + 登记时间
       return;
     }
     // ★ session-hub（2026-10-03）：/status 人类页面下线 —— hub 是唯一监控界面（方案分析.md §9）。
@@ -3400,10 +3491,18 @@ function startHttp() {
         sendEx(content)
           .then((r) => {
             const st = r.status, json = r.json;
-            const ok = st === 200;
-            const mid = (ok && json && json.id) ? String(json.id) : '';
-            const errcode = ok ? '' : ((json && json.code) || st);
-            log('[NOTIFY] HTTP ' + st + ' kind=' + kind + ' ref=' + ref + ' len=' + content.length + (isHigh ? ' priority=high' : ''));
+            // ★ REQ-029：改判 —— 旧口径 `ok = st===200` 把「200 + body.code 非零」和「200 + 无 id」都判成功（P-2 盲区）。
+            //   ★ ok 仍按「非 failed」取，而不是「=== success」：`unverified`（200 无 id）历史上就回 200，
+            //     改成 502 会让 notify.qqbot.js 回退直发 ⇒ 可能重复发消息（04 §R-6）。只修真正的盲区。
+            const d = judgeDelivery(r);
+            const ok = d.state !== 'failed';
+            const mid = d.messageId || '';
+            const errcode = d.errcode == null ? '' : d.errcode;
+            log('[NOTIFY] HTTP ' + st + ' judgment=' + d.state + ' kind=' + kind + ' ref=' + ref + ' len=' + content.length + (isHigh ? ' priority=high' : ''));
+            // ★ 200 却判失败 = 平台在响应体里报了错（旧代码看不见）⇒ 单独留痕，便于识别下游回退直发造成的重复消息
+            if (st === 200 && d.state === 'failed') {
+              log('[NOTIFY DEGRADED] HTTP 200 但 code=' + errcode + ' ⇒ 按失败回 502（客户端可能回退直发）ref=' + ref);
+            }
             // 直发分支**不写台账**：客户端 notify.qqbot.js 已按回执写 phase='terminal' 行（避免同 ref 重复行）
             res.writeHead(ok ? 200 : 502, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ ok: ok, status: st, kind, ref, errcode, message_id: mid, bypass: bypass }));
@@ -3413,6 +3512,53 @@ function startHttp() {
             // 502 也回 JSON（旧逻辑回纯文本，客户端拿不到 status ⇒ 无法判定是否回退直发）
             res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ ok: false, status: 0, kind, ref, errcode: 'EXCEPTION', message_id: '', bypass: bypass }));
+          });
+      });
+      return;
+    }
+    // ★ REQ-029：通道自检探针 —— 默认 dry（只验 token，不发消息、不占主动消息配额）。
+    //   ★ 必须与 /request、/pending、/notify 同款鉴权：否则本机任意进程可借 send:true 无鉴权发信。
+    if (req.method === 'POST' && u.pathname === '/probe') {
+      if (key && u.searchParams.get('key') !== key) { res.writeHead(403); res.end('forbidden'); return; }
+      let body = ''; req.on('data', (c) => body += c);
+      req.on('end', () => {
+        let data = {}; try { data = JSON.parse(body || '{}') || {}; } catch (e) { data = {}; }
+        const wantSend = data.send === true || String(data.send) === 'true';
+        const tokenAge = token ? Math.round((Date.now() - tokenAt) / 1000) : -1;
+        const tokenState = !token ? 'missing' : (tokenAge >= 80 * 60 ? 'stale' : 'ok');
+        const wsState = wsRef ? (wsRef.readyState === 1 ? 'connected' : 'down') : 'unknown';
+        const finish = (delivery) => {
+          let verdict = 'healthy';
+          if (tokenState !== 'ok') verdict = 'broken';
+          else if (wsState !== 'connected') verdict = 'degraded';
+          if (delivery && delivery.state === 'failed') verdict = 'broken';
+          else if (delivery && delivery.state === 'unverified' && verdict === 'healthy') verdict = 'degraded';
+          const out = { ok: verdict !== 'broken', dry: !wantSend, verdict,
+            token: { state: tokenState, ageSec: tokenAge }, ws: wsState };
+          if (delivery) out.delivery = delivery;
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(out));
+        };
+        if (!wantSend) {
+          // dry：只确认能不能拿到 token。★ 80 分钟内走缓存（零网络）；缓存过期会真取一次并覆写 token
+          //   ⇒ 「dry 绝对无副作用」不成立，但绝不发消息（不占配额）。
+          getToken().then(() => finish(null)).catch((e) => {
+            log('[PROBE] token 获取失败: ' + (e && e.message ? e.message : e));
+            finish({ state: 'failed', errcode: 'TOKEN_FAIL', messageId: '' });
+          });
+          return;
+        }
+        getToken()
+          .then(() => sendEx('🔍 通道自检（REQ-029 probe）—— 本条为探针消息，无需回复。'))
+          .then((r) => {
+            const d = judgeDelivery(r);
+            log('[PROBE SEND] HTTP ' + (r && r.status) + ' judgment=' + d.state
+              + ' errcode=' + (d.errcode == null ? '-' : d.errcode) + ' id=' + (d.messageId || '-'));
+            finish(d);
+          })
+          .catch((e) => {
+            log('[PROBE SEND ERR] ' + (e && e.message ? e.message : e));
+            finish({ state: 'unverified', errcode: 'EXCEPTION', messageId: '' });
           });
       });
       return;

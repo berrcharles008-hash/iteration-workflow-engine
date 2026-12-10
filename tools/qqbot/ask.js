@@ -130,6 +130,40 @@ function writeDone(id, extra) {
  *   半写文件（JSON 解析失败）按"未到"处理、下一 tick 重读 —— 不会误判成超时。
  *   返回 Promise<{ok:true,j}|{ok:false}>；超时不抛错，由调用方按 exit 2 处理。
  */
+/**
+ * ★ REQ-029：查自己这张卡的投递结论（服务端 `/pending` 已带 `delivery`）。
+ *   ★ 为什么是轮询而不是读登记响应：发送是旁路 Promise，登记在发送 settle 前就返回了
+ *     （曾打算把 delivery 塞进 /request 响应，但会把 res.end 推迟到 4s，而本文件 5s 就 destroy
+ *      ⇒ 只剩 1s 余量、且会把「等回执」误报成「服务不可用」）。
+ *   行为：最多 2 次（300ms / 700ms 起），每次 2s 超时；拿不到就 cb(null) —— **不得**把 null 当失败。
+ *   安全：任何异常都不抛出（告警失败不得影响等待主链）。
+ */
+function probeDelivery(port, id, cb) {
+  const MAX = 2;
+  let n = 0;
+  const tick = () => {
+    n++;
+    let done = false;
+    const finish = (dv) => { if (done) return; done = true; cb(dv); };
+    let rq;
+    try {
+      rq = http.request({ host: '127.0.0.1', port, path: '/pending', method: 'GET' }, (res) => {
+        let d = ''; res.on('data', (c) => d += c);
+        res.on('end', () => {
+          let arr = null; try { arr = JSON.parse(d); } catch (e) {}
+          const item = Array.isArray(arr) ? arr.find((x) => x && String(x.id) === String(id)) : null;
+          const dv = item && item.delivery ? item.delivery : null;
+          if (dv || n >= MAX) { finish(dv); return; }
+          setTimeout(tick, 700);
+        });
+      });
+    } catch (e) { finish(null); return; }
+    rq.setTimeout(2000, () => { try { rq.destroy(new Error('timeout')); } catch (e) {} });
+    rq.on('error', () => { if (n >= MAX) finish(null); else setTimeout(tick, 300); });
+    rq.end();
+  };
+  tick();
+}
 function waitAnswer(id, sinceIso, sec) {
   const file = path.join(answerDir(), String(id) + '.json');
   const deadline = Date.now() + sec * 1000;
@@ -187,6 +221,8 @@ function parseArgs() {
       if (nx != null && /^\d+$/.test(nx)) { a.waitSec = parseInt(nx, 10); i++; } // `--wait` 无值 = 300；`--wait 600` = 600
     }
     else if (k === '--no-wait') a.noWait = true;                                 // ★ TOOL-QQWAIT-2：已废弃，见下方硬拒绝
+    else if (k === '--probe') a.probe = true;                                    // ★ REQ-029：通道自检（不发确认卡）
+    else if (k === '--send') a.send = true;                                      // ★ REQ-029：仅与 --probe 同用；缺省 dry
   }
   return a;
 }
@@ -209,12 +245,57 @@ function parseOptions(s) {
   return out;
 }
 const a = parseArgs();
+// ★ REQ-029：通道自检探针 —— **先于 --prompt/--no-wait 判定**（否则 `--probe --no-wait` 会被误拒）。
+//   默认 dry：只验 token/WS，不发消息、不占主动消息配额；真发必须显式 `--send`（用户 D-4 裁决）。
+//   退出码只用 0（得出过结论）/ 1（服务不可达或参数错）—— 不复用 2/3/4（等待语义已占满）。
+if (a.probe) {
+  let pp = a.port;
+  if (!pp) {
+    try { pp = JSON.parse(fs.readFileSync(path.join(DIR, 'daemon.config.json'), 'utf8')).listenPort || 18765; }
+    catch (e) { pp = 18765; }
+  }
+  const pbody = JSON.stringify({ send: !!a.send });
+  const prq = http.request({
+    host: '127.0.0.1', port: pp, path: '/probe', method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(pbody) }
+  }, (res) => {
+    let d = ''; res.on('data', (c) => d += c);
+    res.on('end', () => {
+      let j = null; try { j = JSON.parse(d); } catch (e) {}
+      if (res.statusCode !== 200 || !j) {
+        console.error('[ERR] 探针失败 HTTP ' + res.statusCode + ' ' + String(d).slice(0, 200));
+        process.exit(1);
+      }
+      if (a.json) { console.log(JSON.stringify(j)); process.exit(0); }
+      console.log('通道自检：' + j.verdict + (j.dry ? '（dry：未发送任何消息）' : '（已真发 1 条探针）'));
+      console.log('  token: ' + (j.token ? j.token.state : '?')
+        + (j.token && j.token.ageSec >= 0 ? '（' + j.token.ageSec + 's）' : ''));
+      console.log('  ws   : ' + (j.ws || '?'));
+      if (j.delivery) {
+        console.log('  delivery: ' + j.delivery.state
+          + (j.delivery.errcode ? ' errcode=' + j.delivery.errcode : '')
+          + (j.delivery.messageId ? ' id=' + j.delivery.messageId : ''));
+      }
+      if (j.verdict === 'broken') console.error('[WARN] 通道不可用 —— 确认卡大概率发不出去，别在此状态下发 ask');
+      else if (j.verdict === 'degraded') console.error('[WARN] 通道降级（能发但状态可疑），建议先看 service.log');
+      process.exit(0);
+    });
+  });
+  prq.setTimeout(8000, () => prq.destroy(new Error('timeout')));
+  prq.on('error', (e) => {
+    console.error('[ERR] 服务不可用：' + e.message + '（先运行 tools/qqbot/start-service.ps1）');
+    process.exit(1);
+  });
+  prq.write(pbody); prq.end();
+  return;   // ★ 探针模式不登记任何编号、不进入等待
+}
 if (!a.prompt) {
   console.error('Usage: node ask.js --prompt "..." [--kind ask] [--timeoutSec 1800] [--json] [--handoff --handoffPrompt "..."]');
   console.error('       node ask.js --prompt "问题" --options "A=方案一;B=方案二" [--recommend A]');
   console.error('       node ask.js --prompt "问题" --wait [秒]        # 默认已等待（缺省 300）；本参数只用于改秒数');
   console.error('       node ask.js --prompt "问题" --basis "拍板依据一句话"   # ★ 方式2d 内联依据（缺省不再自动附阶段文档）');
   console.error('       node ask.js --prompt "问题" --docPath "_adhoc/2026-11-27-xxx.md"  # 精确页（相对 docs/iterations）');
+  console.error('       node ask.js --probe [--send] [--json]   # ★ REQ-029 通道自检（默认 dry，不消耗配额）');
   process.exit(1);
 }
 // ★★ TOOL-QQWAIT-2（2026-10-28 · 第 6 例空转后）：`--no-wait` 删除 —— **恒 exit 1、不登记**。
@@ -286,7 +367,7 @@ const req = http.request({
         ? '选择题：回 ' + OPTIONS.map((o) => o.key).join('/') + ' 或带编号如 ' + OPTIONS[0].key + '#' + j.id
         : '回复「确认#' + j.id + '」或「取消#' + j.id + '」');
     }
-    waitAnswer(j.id, regTs, WAIT_SEC).then((r) => {
+    const startWait = () => waitAnswer(j.id, regTs, WAIT_SEC).then((r) => {
       if (r.ok) {
         // ★ TOOL-QQWAIT-2：答到即"有消费者"（本进程读到了）⇒ 落台账 + 审计标记。
         //   ★ 边界（勿据此放宽判断）：`.done` 只证明「有进程读过这份答复」，
@@ -312,6 +393,18 @@ const req = http.request({
       if (!a.json) console.log('本片等待已用尽（' + WAIT_SEC + 's，第 ' + slice + '/6 片）。可重入续等：再跑一次同命令即可（服务端待确认项仍在）。');
       console.log(JSON.stringify({ id: j.id, answer: 'wait-timeout' }));
       process.exit(2);
+    });
+    // ★ REQ-029：投递回执确认 —— 发送是**旁路 Promise**（服务端 registerRequest 先返回 id 再发），
+    //   登记返回时 delivery 几乎必为 null ⇒ 必须延时轮询 1~2 次，不能立即查一次就下结论。
+    //   ★ 无论查没查到都进 startWait（不得因告警逻辑影响等待主链）；查询失败/超时一律静默跳过。
+    probeDelivery(port, j.id, (dv) => {
+      if (dv && dv.state === 'failed') {
+        console.error('[WARN] 确认卡投递失败 #' + j.id + ' errcode=' + (dv.errcode == null ? '-' : dv.errcode)
+          + ' —— 你很可能收不到这张卡；别盲等，回 IDE 处理（详见 service.log / notify-log.jsonl）');
+      } else if (dv && dv.state === 'unverified' && !a.json) {
+        console.error('[WARN] #' + j.id + ' 已发出但平台未回 message_id（' + (dv.errcode || '?') + '）—— 送达无法确认');
+      }
+      startWait();
     });
   });
 });
