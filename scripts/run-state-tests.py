@@ -59,14 +59,13 @@
   T47 CSV 目录不可写：state 不污染，rc=1，无半条事件
   T50 step-na：not_applicable+reason / 缺 reason 拒绝 / 同因幂等
   T51 append-steps 第 5 段 reason：落 reason 行 / 重复 id 拒绝
+  T52~T60 sync-runtime 并集模式：异 ID 补齐 / 内容与形态冲突拒绝 / 计划模式零写入 /
+       不改写 ACTIVE / --apply 幂等 / 参数互斥 / 载荷边界（2026-12-10）
   T61 append-steps 未知 id：拒绝且零写入（#110）
   T62 append-steps mandatory 不符 §二：拒绝且提示正确值（#110）
   T63 append-steps 运行时后缀 `<id>-NN` / 漏斗子步骤 `step-N.N`：放行（R2）
   T64 append-steps 跨阶段 id：拒绝并提示所属阶段（#110）
   T65 resume --assert：state=N/A ⇒ 全部判据 not_applicable，slow 不执行（#105）
-
-注：T52~T60 为实例侧「sync-runtime 并集模式」用例（2026-12-10），该特性尚未回流引擎仓库，
-    故本文件跳号保留（回流时补齐）。
 
 退出码: 0 = 全部通过；1 = 存在失败。
 """
@@ -538,44 +537,42 @@ def main():
     check('T12b 身份解析失败 → fail-closed（R1：rc=2 + 零写入）', ok,
           'rc={} msg={}'.format(p.returncode, out.strip().splitlines()[-1][:60] if out.strip() else ''))
 
-    # ── T13~T15（★ FIX-49 ③-3b）：sync-runtime.py 三条分支 ────────────────
-    # T13 两侧 version 分叉 ⇒ 收敛（新者胜方向正确 + 逐字节一致）
+    # ── T13~T15（★ FIX-49 ③-3b / 2026-12-10 并集模式）：sync-runtime.py 三条分支 ──
+    # T13 方向模式：显式 --from ⇒ 源侧覆盖本侧（旧语义保留）
     setup()
     newer = side_state(OTHER_IDE)
     set_state_scalar(newer, 'version', '5')
     set_state_scalar(newer, 'last_updated', '"2026-10-15T20:00"')
-    set_state_scalar(newer, 'last_session_summary', '"T13 新侧内容"')
-    rc, out = run_sync(['--text', 'T13'])
+    set_state_scalar(newer, 'last_session_summary', '"T13 源侧内容"')
+    rc, out = run_sync(['--from', OTHER_IDE, '--text', 'T13'])
     ok = (rc == 0 and md5(canon_state()) == md5(newer)
-          and version_of(canon_state()) == 5 and 'T13 新侧内容' in read(canon_state()))
-    check('T13 sync 新者胜收敛（另一侧→本侧）', ok, 'rc={} v={}'.format(rc, version_of(canon_state())))
+          and version_of(canon_state()) == 5 and 'T13 源侧内容' in read(canon_state()))
+    check('T13 sync 方向模式 --from 覆盖本侧', ok, 'rc={} v={}'.format(rc, version_of(canon_state())))
 
-    # T14 同 version 同时间但内容不同 ⇒ 拒绝（rc=2）+ 强制双侧备份 + 内容未被覆盖
+    # T14 并集模式：同 ID 内容分歧 ⇒ rc=2 + conflict 备份 + 内容未覆盖
     setup()
     a, b = canon_state(), side_state(OTHER_IDE)
-    for p_ in (a, b):
-        set_state_scalar(p_, 'version', '3')
-        set_state_scalar(p_, 'last_updated', '"2026-10-15T21:00"')
     set_state_scalar(b, 'last_session_summary', '"T14 冲突侧"')
     ma0, mb0 = md5(a), md5(b)
-    rc, out = run_sync(['--text', 'T14'])
-    baks = [p_ for p_ in TESTROOT.rglob(IID + '.state.yaml') if 'sync-runtime-tie-' in str(p_)]
-    ok = (rc == 2 and '拒绝' in out and len(baks) == 2 and md5(a) == ma0 and md5(b) == mb0)
-    check('T14 sync 并列冲突 → 拒绝 + 双侧备份', ok, 'rc={} baks={}'.format(rc, len(baks)))
+    rc, out = run_sync(['--apply', '--text', 'T14'])
+    baks = [p_ for p_ in TESTROOT.rglob(IID + '.state.yaml') if 'conflict-' in str(p_)]
+    ok = (rc == 2 and 'REFUSE union: conflicts' in out and len(baks) == 2
+          and md5(a) == ma0 and md5(b) == mb0)
+    check('T14 union 内容分歧 → 拒绝 + conflict 备份', ok, 'rc={} baks={}'.format(rc, len(baks)))
 
-    # T15 目标侧 runtime 目录不存在 ⇒ 自动创建（自举）+ 幂等重跑零 diff
+    # T15 方向模式 --to 单侧：目标侧 runtime 不存在 ⇒ 自举 + 幂等重跑零 diff
     setup()
     set_state_scalar(side_state(OTHER_IDE), 'version', '2')
     shutil.rmtree(TESTROOT / ('.' + CANON_IDE) / REL, ignore_errors=True)
-    rc1, out1 = run_sync(['--text', 'T15'])
+    rc1, out1 = run_sync(['--from', OTHER_IDE, '--to', CANON_IDE, '--text', 'T15'])
     pc, pa = canon_state(), side_active(CANON_IDE)
     ok = (rc1 == 0 and pc.exists() and pa.exists()
           and md5(pc) == md5(side_state(OTHER_IDE)))
     h1 = (md5(pc), md5(pa)) if pc.exists() and pa.exists() else ('', '')
-    rc2, out2 = run_sync(['--text', 'T15-again'])
+    rc2, out2 = run_sync(['--from', OTHER_IDE, '--to', CANON_IDE, '--text', 'T15-again'])
     h2 = (md5(pc), md5(pa)) if pc.exists() and pa.exists() else ('', '')
     ok = ok and rc2 == 0 and h1 == h2 and h1[0] != ''
-    check('T15 sync 自举创建 + 幂等重跑零 diff', ok,
+    check('T15 sync --to 单侧自举 + 幂等重跑零 diff', ok,
           'rc1={} rc2={} exist={}'.format(rc1, rc2, pc.exists()))
 
     # ── T16~T17（★ M1 · 2026-11-19）：artifact_baseline（prepare）+ artifact-check（finish）──
@@ -1008,7 +1005,7 @@ def main():
     check('T29c .codex 脚本自身位置 → Codex 宿主解析', ok,
           'rc={} msg={}'.format(p.returncode, out.strip().splitlines()[-1][:80] if out.strip() else ''))
 
-    rc, out = run_sync(['--dry-run', '--text', 'T29 sync discover'])
+    rc, out = run_sync(['--from', CODEX_IDE, '--dry-run', '--text', 'T29 sync discover'])
     ok = rc == 0 and '.codex' in out
     check('T29d sync-runtime 自动发现 .codex 侧', ok, 'rc={}'.format(rc))
 
@@ -1077,7 +1074,7 @@ def main():
     check('T30d AGENTS_PROJECT_DIR 环境源识别', ok,
           'rc={} v={}'.format(rc, version_of(side_state(AGENTS_IDE))))
 
-    rc, out = run_sync(['--dry-run', '--text', 'T30 sync discover'])
+    rc, out = run_sync(['--from', AGENTS_IDE, '--dry-run', '--text', 'T30 sync discover'])
     ok = rc == 0 and '.agents' in out
     check('T30e sync-runtime 自动发现 .agents 侧', ok, 'rc={}'.format(rc))
 
@@ -1644,6 +1641,123 @@ pack_inputs:
     check('T65 resume --assert N/A 跳过 slow（判据全 n/a）', ok,
           'rc={} na={} fail={} out={}'.format(rc, na_count,
                                               '"result": "fail"' in out, out[-300:]))
+
+    # ── T52~T60（2026-12-10 并集模式）：扫描/冲突/落盘/参数/载荷边界 ──
+
+    def union_side(ide, body=None):
+        """段内自备建侧助手（`.claude` 副本无 ensure_side，禁依赖）"""
+        d = TESTROOT / ('.' + ide) / REL
+        d.mkdir(parents=True, exist_ok=True)
+        st = body if body is not None else SEED.format(iid=IID)
+        (d / (IID + '.state.yaml')).write_text(st, encoding='utf-8', newline='')
+        (d / 'ACTIVE').write_text(IID + '\nSTATUS=in_progress PHASE=04 TASKS=0/2 BLOCKERS=0\n',
+                                  encoding='utf-8', newline='')
+        return d
+
+    # T52 三侧各持不同 ID ⇒ 并集后全部补齐
+    setup()
+    d3 = union_side('codex')
+    (d3 / (IID + '.state.yaml')).unlink()
+    other_iid = 'UNION-ID-B'
+    (d3 / (other_iid + '.state.yaml')).write_text(SEED.format(iid=other_iid), encoding='utf-8', newline='')
+    rc, out = run_sync(['--apply', '--text', 'T52'])
+    pc = TESTROOT / ('.' + CANON_IDE) / REL
+    pa = TESTROOT / ('.' + OTHER_IDE) / REL
+    ok = (rc == 0 and 'OK union applied: copy 3' in out
+          and (d3 / (IID + '.state.yaml')).exists()
+          and (pc / (other_iid + '.state.yaml')).exists()
+          and (pa / (other_iid + '.state.yaml')).exists())
+    check('T52 union 三侧异 ID → 全部补齐', ok,
+          'rc={} out={}'.format(rc, out.strip().splitlines()[0][:40] if out.strip() else ''))
+
+    # T53 内容分歧 ⇒ rc=2 + 差异键 + 零写入
+    setup()
+    set_state_scalar(side_state(OTHER_IDE), 'last_session_summary', '"T53 分歧"')
+    h1, h2 = md5(canon_state()), md5(side_state(OTHER_IDE))
+    rc, out = run_sync(['--text', 'T53'])
+    ok = (rc == 2 and 'REFUSE union: conflicts' in out and 'last_session_summary' in out
+          and md5(canon_state()) == h1 and md5(side_state(OTHER_IDE)) == h2)
+    check('T53 union 内容分歧 → rc=2 零写入 + 差异键', ok, 'rc={}'.format(rc))
+
+    # T54 形态分歧（活跃 vs 归档）⇒ rc=2，不改名不删除
+    setup()
+    a = canon_state()
+    arch = a.with_name(IID + '.state.archived.yaml')
+    a.rename(arch)
+    rc, out = run_sync(['--text', 'T54'])
+    ok = (rc == 2 and 'REFUSE union: conflicts' in out
+          and arch.exists() and not a.exists()
+          and (TESTROOT / ('.' + OTHER_IDE) / REL / (IID + '.state.yaml')).exists()
+          and not (TESTROOT / ('.' + OTHER_IDE) / REL / (IID + '.state.archived.yaml')).exists())
+    check('T54 union 形态分歧 → rc=2 不改名', ok, 'rc={}'.format(rc))
+
+    # T55 无 --apply ⇒ 零写入（全树哈希不变）
+    setup()
+    d3 = union_side('codex')
+    (d3 / (IID + '.state.yaml')).unlink()
+    before = {p: md5(p) for p in TESTROOT.rglob('*') if p.is_file()}
+    rc, out = run_sync(['--text', 'T55'])
+    after = {p: md5(p) for p in TESTROOT.rglob('*') if p.is_file()}
+    ok = rc == 0 and 'PLAN union: copy 1' in out and before == after
+    check('T55 union 计划模式 → 零写入', ok, 'rc={} same={}'.format(rc, before == after))
+
+    # T56 默认保留各侧 ACTIVE（并集不写 ACTIVE）
+    setup()
+    d3 = union_side('codex')
+    (d3 / (IID + '.state.yaml')).unlink()
+    for ide in (CANON_IDE, OTHER_IDE, 'codex'):
+        (TESTROOT / ('.' + ide) / REL / 'ACTIVE').write_text(
+            'X-' + ide + '\nSTATUS=x\n', encoding='utf-8', newline='')
+    rc, out = run_sync(['--apply', '--text', 'T56'])
+    ok = (rc == 0 and all(read(TESTROOT / ('.' + ide) / REL / 'ACTIVE').startswith('X-' + ide)
+                          for ide in (CANON_IDE, OTHER_IDE, 'codex')))
+    check('T56 union 不改写 ACTIVE', ok, 'rc={}'.format(rc))
+
+    # T57 --apply 二次运行 merged=0 且哈希不变
+    setup()
+    d3 = union_side('codex')
+    (d3 / (IID + '.state.yaml')).unlink()
+    rc1, out1 = run_sync(['--apply', '--text', 'T57'])
+    h1 = md5(d3 / (IID + '.state.yaml'))
+    rc2, out2 = run_sync(['--apply', '--text', 'T57-again'])
+    ok = (rc1 == 0 and 'OK union applied' in out1 and rc2 == 0
+          and 'OK union: nothing to do' in out2 and md5(d3 / (IID + '.state.yaml')) == h1)
+    check('T57 union --apply 二次幂等', ok, 'rc={}/{}'.format(rc1, rc2))
+
+    # T58 --to 单独 ⇒ rc=2
+    setup()
+    rc, out = run_sync(['--to', OTHER_IDE])
+    ok = rc == 2 and '--to requires --from' in out
+    check('T58 --to 单独 → rc=2', ok, 'rc={}'.format(rc))
+
+    # T59 --from X --to X ⇒ rc=0 空跑
+    setup()
+    h1 = md5(canon_state())
+    rc, out = run_sync(['--from', CANON_IDE, '--to', CANON_IDE])
+    ok = rc == 0 and md5(canon_state()) == h1
+    check('T59 --from X --to X → 空跑 rc=0', ok, 'rc={}'.format(rc))
+
+    # T60 载荷边界：日志/度量/快照/迭代文档不进目标侧
+    setup()
+    d3 = union_side('codex')
+    (d3 / (IID + '.state.yaml')).unlink()
+    for ide in (CANON_IDE, OTHER_IDE):
+        rt = TESTROOT / ('.' + ide) / REL
+        (rt / 'metrics').mkdir(exist_ok=True)
+        (rt / 'metrics' / 'x.csv').write_text('a,b\n', encoding='utf-8')
+        (rt / 'sync-runtime.log').write_text('SEED-LOG\n', encoding='utf-8')
+        (rt / 'snapshots').mkdir(exist_ok=True)
+        (rt / 'snapshots' / 's.md').write_text('s\n', encoding='utf-8')
+    doc = TESTROOT / 'docs' / 'iterations' / IID / '04-开发实现' / 'x.md'
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text('d\n', encoding='utf-8')
+    rc, out = run_sync(['--apply', '--text', 'T60'])
+    tgt = TESTROOT / '.codex' / REL
+    tgt_log = (tgt / 'sync-runtime.log').read_text(encoding='utf-8') if (tgt / 'sync-runtime.log').exists() else ''
+    ok = (rc == 0 and not (tgt / 'metrics').exists() and not (tgt / 'snapshots').exists()
+          and not (TESTROOT / '.codex' / 'docs').exists()
+          and 'SEED-LOG' not in tgt_log)
+    check('T60 union 载荷边界（日志/度量/快照/文档）', ok, 'rc={} log={}'.format(rc, bool(tgt_log)))
 
     # 清理夹具：不残留 .lock / owner.json / 临时目录
     shutil.rmtree(TESTROOT, ignore_errors=True)

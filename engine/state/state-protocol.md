@@ -853,6 +853,10 @@ function gate_check(state):
 > · **写 = 本侧（单写，写路径零跨侧触碰）**（v2.4 · R9 方案 B）：镜像面白名单（`state.yaml` / `ACTIVE`）
 >   经 `state-apply.py` 只写本侧；**跨侧一致性 = `scripts/sync-runtime.py` 按需收敛**（"新者胜"双判 +
 >   幂等可重跑），非写时镜像。
+> · **跨侧收敛两模式**（2026-12-10 并集）：`--from A [--to B]` = 方向模式（旧语义，默认写盘）；
+>   无方向 = **并集模式**（四侧逐迭代 ID 补齐，默认只出计划，`--apply` 才写；ACTIVE 永不改写）。
+>   并集遇「同 ID 内容不一致 / 活跃-归档形态不一致」⇒ 整轮拒绝（rc=2，state 与 ACTIVE 同批不落盘），
+>   **不按 version / last_updated 裁决**。
 > · 其余运行产物（`gate-audit.log` / `write-claims.jsonl` / `metrics` / qq 通知状态）**只落本侧**，
 >   不参与跨侧一致性判定（R2；qq 通知不镜像 —— 复核 R40：指纹含宿主特定绝对路径，镜像亦必然重复推送）。
 > · 另一侧目录**仍可写**（`EXEMPT_PATHS` 双侧豁免，兼容保留），但不再是 canonical；**镜像面白名单
@@ -883,6 +887,7 @@ function gate_check(state):
 
 - 所有锁文件、state.yaml 读写均以**本侧** `$RUNTIME_DIR` 为准（身份解析失败 ⇒ 拒服务，不猜一侧）
 - 跨侧一致性由 `scripts/sync-runtime.py` 显式收敛（宿主接力 / 首次接入前跑一次）
+- 无方向 = 并集模式：默认只出计划，`--apply` 落盘，ACTIVE 不改；方向模式 `--from A [--to B]` 保留旧语义
 
 ### 9.1 版本号（乐观锁）
 

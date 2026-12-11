@@ -1,0 +1,35 @@
+# Gate 4 必检节点：04 / step-0-sql-gen
+# 判据来源：m2b-gate4-brief.md §5.1（SQL 脚本生成）+ 台账附录 A（A1 布尔小写 / A7 路径基准）
+# 证据：04 Step 0.1 落盘 sql/… + `logs/04-sql-gen.json`（脚本清单，字段契约见 check-sql-scripts.py docstring）
+# 口径：fast 只判「清单在且自洽」；slow 由独立脚本回扫**磁盘上的真实脚本**（存在/非空/目标库/DML 幂等）
+step_id: step-0-sql-gen
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-sql-gen.json"
+exit_criteria:
+  - id: ec-file
+    desc: 脚本清单证据存在
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-count
+    desc: 至少生成 1 个脚本，且清单含 scripts 数组
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/check-evidence.py --file \"{artifact}\" --require generated>=1 --require scripts?"
+      timeout_s: 60
+  - id: ec-scan
+    desc: 独立回扫：脚本存在/非空/声明目标库/DML 带幂等标记（rc=0）
+    check: cmd_exit
+    tier: slow
+    args:
+      cmd: "python {engine}/scripts/check-sql-scripts.py --mode gen --file \"{artifact}\" --project-root . --json-out \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-sql-gen-check.json\""
+      timeout_s: 120
+pack_inputs:
+  - path: "docs/iterations/{iteration_id}/03-技术方案.md"
+    anchor: "2.1 数据库变更"
+    max_lines: 50
+  - path: "docs/iterations/{iteration_id}/03-技术方案.md"
+    anchor: "附录 B · 完整 SQL"
+    max_lines: 80

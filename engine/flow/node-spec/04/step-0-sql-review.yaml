@@ -1,0 +1,36 @@
+# Gate 4 必检节点：04 / step-0-sql-review
+# 判据来源：m2b-gate4-brief.md §5.1（脚本审查）+ 台账附录 A（A1 布尔小写 / A3 章节名）
+# 证据：`logs/04-sql-review.json`（审查项结果，字段契约见 check-sql-scripts.py docstring）
+# 口径：fast 判「审查有结论且零 fail」；slow 由独立脚本复扫——审查集合须等于 gen 清单，
+#       且 DELETE/UPDATE 不得缺 WHERE、每个 DML 必须有回滚段（防「只写结论不审内容」）
+step_id: step-0-sql-review
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-sql-review.json"
+exit_criteria:
+  - id: ec-file
+    desc: 审查结果证据存在
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-zero-fail
+    desc: 审查结论为零 fail，且 conclusion=pass
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/check-evidence.py --file \"{artifact}\" --require failed_count=0 --require conclusion=pass"
+      timeout_s: 60
+  - id: ec-rescan
+    desc: 独立复扫：审查集合=gen 清单；无全表写 DML；DML 均有回滚段（rc=0）
+    check: cmd_exit
+    tier: slow
+    args:
+      cmd: "python {engine}/scripts/check-sql-scripts.py --mode review --file \"{artifact}\" --project-root . --gen \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-sql-gen.json\" --json-out \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-sql-review-check.json\""
+      timeout_s: 120
+pack_inputs:
+  - path: "{artifact}"
+    anchor: null
+    max_lines: 40
+  - path: "docs/iterations/{iteration_id}/03-技术方案.md"
+    anchor: "2.1 数据库变更"
+    max_lines: 30

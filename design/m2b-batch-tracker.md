@@ -11,7 +11,7 @@
 | 批次 | 名称 | 依赖 | 估算（草案） | 状态 |
 |:--|:--|:--|:--|:--|
 | 1 | 工具债清算 | 无 | 2–3 人日 | **完成**（2026-12-11） |
-| 2 | Gate 4 SQL 面 | 批次 1 | 4–6 人日 | 未立项 |
+| 2 | Gate 4 SQL 面 | 批次 1 | 4–6 人日 | **进行中**（2.1/2.2 完成 2026-12-11；2.3/2.4 未立项） |
 | 3 | 全量裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | 待批次 2 |
 | 4 | 最小 headless driver | 批次 3 裁定 | 8–14 人日（需重估） | 未开工 |
 
@@ -37,13 +37,14 @@
 （估 0.5–1 人日：搬 `sync-runtime.py` 并集实现 + `startup-protocol.md` / `state-protocol.md` 两处文档 +
 实例侧 T52–T60 用例，改完跑双套回归到 A6=0）。台账登记 = 项目侧 `runtime/TOOLING-TODO.md` **#111**（open）。
 ⇒ 批次 2 可**并行准备**（SQL node-spec 与任务书不依赖该项），但 Gate 4 **首次 clean 跑**前应把 #111 关闭。
+★ **2026-12-11 已关闭**：4 文件回流引擎仓库（`scripts/sync-runtime.py` 并集实现 / `engine/startup/startup-protocol.md` / `engine/state/state-protocol.md` / `scripts/run-state-tests.py` T52–T60），`audit-engine.py --src` **A6 = 0**。
 
 ## 批次 2：Gate 4 SQL 面
 
 | # | 事项 | 完成判据 | 证据 | 状态 |
 |:--|:--|:--|:--|:--|
-| 2.1 | 3 个 SQL node-spec：`04/step-0-sql-gen`、`-sql-review`、`-sql-exec` | `validate-node-spec.py` PASS | `engine/flow/node-spec/04/` | 未立项 |
-| 2.2 | Gate 4 任务书（样本 `2026-12-08-004-同步日志后端SQL面`、红线 S-1..S-4、20 必检 / 1 N/A） | 任务书批准并冻结 | `design/m2b-gate4-brief.md` | 未立项 |
+| 2.1 | 3 个 SQL node-spec：`04/step-0-sql-gen`、`-sql-review`、`-sql-exec` | `validate-node-spec.py` PASS | **完成（2026-12-11）**：`validate-node-spec.py` = **22 文件 / 0 error**（改前 19 + 3；开工单写 23，与实测差 1，以实测为准）· 每节点 1 fast + 1 slow（sql-gen 3 判据 / review 3 / exec 4）· 配套新增 `scripts/check-sql-scripts.py`（gen/review/exec 三模式；正例 3/3 rc=0，反例：DML 无幂等 rc=1、全表 DELETE rc=1、未回滚 `rows_after` 偏移 rc=1）· sql-exec 为「执行段 + 回滚段 + 幂等段」三段配对（非只判 rc=0） | `engine/flow/node-spec/04/` |
+| 2.2 | Gate 4 任务书（样本 `2026-12-08-004-同步日志后端SQL面`、红线 S-1..S-4、20 必检 / 1 N/A） | 任务书批准并冻结 | **完成（草案交付 2026-12-11）**：`design/m2b-gate4-brief.md`（含 20 必检 / 1 N/A 逐节点表、S-1..S-4 逐条定义=本次补的实缺口、证据层口径逐条引附录 A A1–A7、STOP 与回滚点、WBS 双行制）。**批准留痕待补**：§12 Q1–Q5 待用户确认；无异议即冻结 | `design/m2b-gate4-brief.md` |
 | 2.3 | 样本迭代一次干净 `04→05` | `segment-runs.csv` 新行 `pass`、`engine_patch=false`、`reset_count=0` | G4 结果文档 | 未立项 |
 | 2.4 | SQL 面 clean 达成，SQL 覆盖闭环 | SQL 节点全 `completed`，N/A 带 reason | 同上 | 未立项 |
 
@@ -78,6 +79,7 @@
 |:--|:--|
 | 2026-12-11 | 建立台账；批次 1–4 登记，状态均为未开工/未立项 |
 | 2026-12-11 | 批次 1（1.1–1.5）落地 + 附录 A；1.6 回归进行中（详见各行证据） |
+| 2026-12-11 | `#111` union-mode 回流完成（A6 **4 → 0**）；批次 2 开工，2.1（3 个 SQL node-spec + 校验器）/ 2.2（Gate 4 任务书草案）完成；2.3/2.4 仍未立项 |
 
 ---
 

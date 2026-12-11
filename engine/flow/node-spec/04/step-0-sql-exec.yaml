@@ -1,0 +1,46 @@
+# Gate 4 必检节点：04 / step-0-sql-exec
+# 判据来源：m2b-gate4-brief.md §5.1（脚本执行）+ 台账附录 A（A1 布尔小写 / A6 两段式先例）
+# 证据：`logs/04-sql-exec.json`（执行段 + 回滚/幂等段，字段契约见 check-sql-scripts.py docstring）
+# ★ 形态要求：不能只判 rc=0 —— 必须同时具备
+#   ① 可执行 DML 段（executed>=1 / failed=0，且与 gen 清单的 DML 条数一致）
+#   ② 回滚证据段（restored=true 且 rows_before==rows_after）
+#   ③ 幂等证据段（同批脚本二次执行 rerun_rc=0）
+#   slow 层由独立脚本核对三段**配对**，任一段缺失或数值不自洽即 rc=1
+step_id: step-0-sql-exec
+version: 1
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-sql-exec.json"
+exit_criteria:
+  - id: ec-file
+    desc: 执行证据存在
+    check: file_exists
+    tier: fast
+    args:
+      path: "{artifact}"
+  - id: ec-dml
+    desc: 执行段——可执行 DML 至少 1 条且零失败
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/check-evidence.py --file \"{artifact}\" --require executed>=1 --require failed=0"
+      timeout_s: 60
+  - id: ec-rollback
+    desc: 回滚段——restored=true（行数回基线由 slow 层核对）
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/check-evidence.py --file \"{artifact}\" --require rollback.restored=true"
+      timeout_s: 60
+  - id: ec-pair
+    desc: 三段配对：DML 条数一致 + 行数回基线 + 二次执行 rerun_rc=0（rc=0）
+    check: cmd_exit
+    tier: slow
+    args:
+      cmd: "python {engine}/scripts/check-sql-scripts.py --mode exec --file \"{artifact}\" --project-root . --gen \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-sql-gen.json\" --json-out \"{engine}/runtime/m2b-gate1/runs/{iteration_id}/logs/04-sql-exec-check.json\""
+      timeout_s: 300
+pack_inputs:
+  - path: "{artifact}"
+    anchor: null
+    max_lines: 40
+  - path: "docs/iterations/{iteration_id}/03-技术方案.md"
+    anchor: "9. 回滚方案"
+    max_lines: 30
