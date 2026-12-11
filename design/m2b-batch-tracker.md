@@ -1,0 +1,143 @@
+# M2b 剩余批次进度台账
+
+> 状态：**唯一进度台账**（2026-12-11 建立）
+> 上游：`design/engine-evolution-roadmap.md` §5 M2b「剩余批次与决策」、§9.3 v2.4 拍板
+> 权威分工：工具项细状态以项目侧 `runtime/TOOLING-TODO.md` 为准；批次级进度以本表为准；设计决策以 roadmap §9.3 为准。
+> 更新规则：每完成一项，改「状态」+ 贴「证据」；状态枚举 = 未开工 / 进行中 / 完成 / 阻塞 / 取消。
+> 不含：M3/M4（研究假设，不排期）、06 上线自动化（明确不做）。
+
+## 批次总览
+
+| 批次 | 名称 | 依赖 | 估算（草案） | 状态 |
+|:--|:--|:--|:--|:--|
+| 1 | 工具债清算 | 无 | 2–3 人日 | **完成**（2026-12-11） |
+| 2 | Gate 4 SQL 面 | 批次 1 | 4–6 人日 | 未立项 |
+| 3 | 全量裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | 待批次 2 |
+| 4 | 最小 headless driver | 批次 3 裁定 | 8–14 人日（需重估） | 未开工 |
+
+## 批次 1：工具债清算
+
+| # | 事项 | 完成判据 | 证据 | 状态 |
+|:--|:--|:--|:--|:--|
+| 1.1 | `#105` N/A 节点跳过 slow（spec/state 感知 `not_applicable`） | 零前端样本不再真跑 `npm run build`；`dist/` 无新写 | `TOOLING-TODO #105` closed · `run-state-tests` **T65 PASS** · driver 夹具 `B1-NA2`：`ok=true gaps=0 na=2 slow_na=1`（slow 未执行） | 完成 |
+| 1.2 | `#104①` checkpoint 路径口径统一（`checkpoint.py` 与 node-spec 引用一致） | 直跑 checkpoint 不再手工镜像目录 | `TOOLING-TODO #104` ① closed · 直跑 `checkpoint.py snapshot`（无 `--run-id`）落 `checkpoints/04-step-3-team-code/` ⇒ `ec-checkpoint=pass` / `ec-checkpoint-node=pass`（改前为 `02-04-…` 永不命中） | 完成 |
+| 1.3 | `#104②` 未纳管新增文件假绿 | `added_files>0` 且 `changed_files` 不含 ⇒ driver 记 GAP | `TOOLING-TODO #104` ② closed · 0003 实测 `untracked_files=18`（代码 3 = 2 `.cs` + 1 `.sql`；噪声 0）· legacy manifest ⇒ gap `change-set-added-not-changed`；新 manifest ⇒ gap `change-set-untracked-code`（`doc/readme.md` 不计） | 完成 |
+| 1.4 | `#110` `append-steps` 校验 `id`/`mandatory` 对照 `phase-steps.md` | 错误 id 或 mandatory 落盘即拒绝 | `TOOLING-TODO #110` closed · **T61**（未知 id 零写入）/ **T62**（mandatory 不符提示正确值）/ **T63**（`-NN` 后缀放行）/ **T64**（跨阶段 id 提示所属阶段）全 PASS | 完成 |
+| 1.5 | 证据层口径入 Gate 模板 | 模板含 `True/true`、行首锚点、章节名预清单 | 本文件 **附录 A（A1–A7）** | 完成 |
+| 1.6 | 回归 | `run-gate-tests.mjs` + `run-state-tests.py` 全绿（gate 各 2 次） | `state`：引擎 **106/107**（唯一红 T20c = 既有，改前基线 101/102 同红）· `gate`：CodeBuddy **110/110** ×2、Codex **134/134** ×2 · `validate-node-spec` **19/0** · 实例侧 `.codebuddy` **116/116** · A6 **4 项既有**（union-mode，见下） | 完成 |
+
+**批次完成判据**：1.1–1.6 全完成，且无新增 open 工具项。
+
+**1.6 遗留（不阻断批次 1，需单独立项）**：`audit-engine.py --src` 后 A6 = **4 项**，全部是
+2026-12-10「sync-runtime 并集模式」特性（实例侧已上线、引擎仓库未回流）：`engine/startup/startup-protocol.md` ·
+`engine/state/state-protocol.md` · `scripts/run-state-tests.py` · `scripts/sync-runtime.py`。
+本批已把 `scripts/state-apply.py` 的 A6 差异清零；这 4 项属另一特性回流，不纳入批次 1（改动面超出 1.1–1.6）。
+
+## 批次 2：Gate 4 SQL 面
+
+| # | 事项 | 完成判据 | 证据 | 状态 |
+|:--|:--|:--|:--|:--|
+| 2.1 | 3 个 SQL node-spec：`04/step-0-sql-gen`、`-sql-review`、`-sql-exec` | `validate-node-spec.py` PASS | `engine/flow/node-spec/04/` | 未立项 |
+| 2.2 | Gate 4 任务书（样本 `2026-12-08-004-同步日志后端SQL面`、红线 S-1..S-4、20 必检 / 1 N/A） | 任务书批准并冻结 | `design/m2b-gate4-brief.md` | 未立项 |
+| 2.3 | 样本迭代一次干净 `04→05` | `segment-runs.csv` 新行 `pass`、`engine_patch=false`、`reset_count=0` | G4 结果文档 | 未立项 |
+| 2.4 | SQL 面 clean 达成，SQL 覆盖闭环 | SQL 节点全 `completed`，N/A 带 reason | 同上 | 未立项 |
+
+**批次完成判据**：2.1–2.4 全完成，SQL 面无未验缺口。
+
+## 批次 3：全量裁定 + 估时 + 批准
+
+| # | 事项 | 完成判据 | 证据 | 状态 |
+|:--|:--|:--|:--|:--|
+| 3.1 | 范围裁定落定（04→05 单区段；06/07 边界确认） | 决策记录 | roadmap §9.3 | 待批次 2 |
+| 3.2 | 全量估时（按现有 node-spec/driver 基线重估，不复用 12-03 草案数字） | 估时表 + 依据 | `design/` 估时文档 | 待批次 2 |
+| 3.3 | 用户批准 M2b 全量 | 批准记录 | — | 待批次 2 |
+
+**批次完成判据**：3.1–3.3 全完成，全量进入批准态。
+
+## 批次 4：最小 headless driver
+
+| # | 事项 | 完成判据 | 证据 | 状态 |
+|:--|:--|:--|:--|:--|
+| 4.1 | driver 骨架：`resume` → pack → worker → assert → `step-complete` → checkpoint → next | 单区段自动推进 | 代码 + 运行日志 | 未开工 |
+| 4.2 | 人审点 STOP + 审批摘要 | `04/step-1-6` 自动 STOP，摘要字段完整 | 审批摘要 JSON | 未开工 |
+| 4.3 | 独立 judge 上下文机制化 | judge 独立 spawn，仅收 pack/rubric，输出 JSON | judge 证据 | 未开工 |
+| 4.4 | `resume --from` 断点续跑 | 中断后从任意 node 续跑成功 | 续跑日志 | 未开工 |
+| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | `segment-runs.csv` / `interventions.csv` | 未开工 |
+
+**批次完成判据**：4.1–4.5 全完成，且 1 次无人值守跑通。
+**证伪条件**：`session-hub/runner.js` 无法非交互稳定跑子 Agent ⇒ 退回「人机协作 + 断言编排」，批次 4 取消。
+
+## 变更记录
+
+| 日期 | 事件 |
+|:--|:--|
+| 2026-12-11 | 建立台账；批次 1–4 登记，状态均为未开工/未立项 |
+| 2026-12-11 | 批次 1（1.1–1.5）落地 + 附录 A；1.6 回归进行中（详见各行证据） |
+
+---
+
+## 附录 A：Gate 证据层口径预清单
+
+> 用途：批次 2（Gate 4 SQL 面）写任务书/判据时**直接抄**，避免重复踩「证据层假红/假绿」。
+> 每条都带实证来源（编号 = 项目侧 `runtime/TOOLING-TODO.md` 或引擎侧 `design/` 文档）。
+
+### A1 布尔大小写（True / true）
+
+| 规则 | 说明 | 来源 |
+|:--|:--|:--|
+| PowerShell 打印 `True`/`False`，JSON/state 是 `true`/`false` | 任何用 PowerShell 正则解析 Python/JSON 输出的地方**必须** `RegexOptions.IgnoreCase` + `ToLowerInvariant()`；否则恒不匹配并静默回退默认值 | `#103`（`g1-real-link.ps1` 把 `all_steps_pass=True` 读成不匹配 ⇒ `restored=false` 假红） |
+| node-spec 断言一律写小写 | `check-evidence.py --require key=true`；`yaml_field.equals` 也是字符串比较（写 `"0"`） | `scripts/check-evidence.py` `norm()` |
+| 证据 JSON 自己写布尔时用 `[bool]` 真值 | `ConvertTo-Json` 输出小写；不要手工拼 `"True"` 字符串 | `tools/gate/g0/g0-driver.ps1` |
+
+### A2 行首锚点
+
+| 规则 | 说明 | 来源 |
+|:--|:--|:--|
+| `has_headings` = `line.strip().startswith(needle)` | 章节名/标记必须**行首**（允许缩进）；正文中提到同名文字不算命中 | `scripts/state-apply.py:_heading_found()` |
+| 不要用 Markdown 装饰变体 | `**结论摘要**` / `结论摘要：` / 行内 `` `## 结论摘要` `` 都不命中 `## 结论摘要` | 同上 |
+| `mode: any` 只要求任一 heading 命中 | 多锚点想全要 ⇒ `mode: all`（缺省） | `engine/flow/node-spec/` |
+
+### A3 章节名（doc_lint）
+
+| 规则 | 判据 | 来源 |
+|:--|:--|:--|
+| D7 迭代 ID 元信息 | 文档**前 12 行**必须含「迭代 ID」（或「迭代ID」） | `scripts/doc_lint.py` `META_HEAD_LINES = 12` |
+| D8 结论摘要 | 正文**前 60 行**内必须有 `## 结论摘要` 小节 | 同上 `SUMMARY_HEAD_LINES = 60` |
+| D1 / D2 版式 | 单元格 > 200 字符 / 单行 > 300 字符 = ERROR | 同上 |
+| 只对迭代文档生效 | 引擎说明文件/示例文件不适用 D3/D7/D8 | 同上 `_is_iteration_doc()` |
+
+### A4 迭代 ID 与 D7
+
+| 规则 | 说明 |
+|:--|:--|
+| 迭代目录名 = `YYYY-MM-DD-NNN-中文名`，与 state `iteration_id` 一致 | `validate-artifacts.py` 按目录名定位产物 |
+| 证据路径里的 `{iteration_id}` 与 run-id 同值 | 批次 1 后 `checkpoint.py` / `g1-driver.py` 的**缺省 run-id = 迭代 ID**（#104①）；要留多次运行历史才显式 `--run-id` |
+| 04 文档头必须带迭代 ID | 否则 `doc_lint` D7 直接 ERROR，`04/step-3-team-code` 的 `cmd_zero` 判据必红 |
+
+### A5 结论摘要与 D8
+
+| 规则 | 说明 |
+|:--|:--|
+| 每个迭代文档首 60 行内必须有 `## 结论摘要` | 缺即 D8 ERROR |
+| 结论摘要要可判定 | 写明「通过 / 不通过 / 降级」+ 关键数字（节点数、判据数、失败数），便于 07 回读 |
+| 证据文件（JSON/日志）不适用 D7/D8 | 只对 `.md` 迭代文档生效 |
+
+### A6 approval-summary 标准产出
+
+| 项 | 口径 |
+|:--|:--|
+| 路径 | `<skill>/runtime/<run-root>/runs/<run-id>/approval-summary.json`（同名 `.md` 为人读版） |
+| 触发 | `04/step-1-6-user-confirm`（scheduled gate）STOP 时产出；`intervention-request` 先落 `intervention-request.json` |
+| 必填字段 | `run_id` / `iteration_id` / `segment_id` / `stop_reason` / `steps_completed[]` / `steps_failed[]` / `steps_pending[]` / `hard_assertions{}` / `soft_assertions` / `task_summary{}` / `dependency_summary` / `added_files` / `mandatory_check` / `open_questions[]` / `risks[]` / `recommendation` / `rollback_point` / `checkpoint_path` / `evidence_paths[]` / `approval_mark` |
+| 硬判据 | `04/step-1-6-user-confirm` 只硬校验 `/decided_at`（真实批准留痕）——`approval_mark=测试代填` 不得当作真实批准 |
+| 强度补丁 | `json_has` 只判键存在（#97）⇒ 取值断言用 `check-evidence.py --require key=value` |
+
+### A7 证据落点与路径基准（补充）
+
+| 规则 | 说明 | 来源 |
+|:--|:--|:--|
+| node-spec 的 `path` / `artifact` 按**项目根**解析 | skill 侧 runtime 必须写 `{engine}/runtime/...`，不能写裸 `runtime/...` | `#96` |
+| 证据层判据优先级 | `file_exists` < `has_headings`/`json_has` < `check-evidence`（取值）< `cmd_exit`（slow，真跑） | `engine/flow/node-spec/` |
+| N/A 节点 | state 步骤 `not_applicable` ⇒ 判据全 `not_applicable` + `n/a(reason)`，slow **不执行**；driver 记 `na_nodes[]` 不记缺口 | 批次 1 · `#105` |
+| 变更集可信度 | checkpoint manifest 的 `untracked_files` 含代码后缀 ⇒ `change-set-untracked-code` 缺口（未 `svn add` 的新 .cs 不可见 = 假绿） | 批次 1 · `#104②` |
+

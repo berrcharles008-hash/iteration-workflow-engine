@@ -43,6 +43,10 @@
                                             第 5 段 reason 可选，提供即写 `reason:` 行 ——
                                             N/A 步骤（status=not_applicable）须带理由，见
                                             state-protocol §9.6）
+                                            ★ M2b 批次 1（#110）：落盘前校验 id 存在于
+                                            `engine/flow/phase-steps.md` 当前阶段表、mandatory 与
+                                            `complexity-scoring.md` §二 一致（未登记回落强制列），
+                                            不符即 rc=2 并提示正确值
   step-na --id <step-id> --reason "…"        把已存在的步骤置 `status=not_applicable` 并写入/覆盖
                                             理由行（`reason:`）；既有步骤无法重 append 时的修复通道
   rotate-team [--reason "…"]                 所有 in_progress 步骤回落 pending（会话/模型切换后接手）
@@ -51,6 +55,8 @@
                                              ★只读：按 node-spec 求值；不写 state；
                                                unconfigured/stale/missing 与 skipped/not_run 分离
                                                默认 fast 层；`--slow` 追加 slow 层（cmd_exit / judge_json）
+                                               ★ M2b 批次 1（#105）：state 步骤为 not_applicable ⇒
+                                               全部判据记 not_applicable + n/a(reason)，**不求值**（slow 不执行）
   resume --pack [--ref <phase>/<step-id>] [--max-lines N] [--json]
                                              ★只读：输出最小上下文包（pack hash 确定性）
   baseline-set [--phase NN]                  M1：记 artifact_baseline（阶段**开始**时调用；记当前阶段
@@ -702,7 +708,11 @@ def _has_event(text, etype, needle=''):
 
 
 def parse_steps(lines):
-    """phase_steps → [{id,name,status,mandatory}]（只读）"""
+    """phase_steps → [{id,name,status,mandatory,reason}]（只读）
+
+    ★ M2b 批次 1（#105）：补 `reason` / `skip_reason` 捕获 —— `resume --assert` 要把
+      N/A 理由带进断言输出（`n/a(<reason>)`），否则 driver 无法区分「未跑」与「不适用」。
+    """
     kind, s, e, items = list_span(lines, 'phase_steps')
     out = []
     if kind != 'block':
@@ -712,12 +722,12 @@ def parse_steps(lines):
         m = re.search(r'-\s+id:\s*"([^"]+)"', lines[j])
         if m:
             cur = {'id': m.group(1), 'name': '', 'status': '', 'mandatory': '',
-                   'node_spec_ref': '', 'node_spec_hash': ''}
+                   'node_spec_ref': '', 'node_spec_hash': '', 'reason': '', 'skip_reason': ''}
             out.append(cur)
             continue
         if cur is None:
             continue
-        m2 = re.match(r'\s+(name|status|mandatory|node_spec_ref|node_spec_hash):\s*"?([^"\n]*?)"?\s*$', lines[j])
+        m2 = re.match(r'\s+(name|status|mandatory|node_spec_ref|node_spec_hash|reason|skip_reason):\s*"?([^"\n]*?)"?\s*$', lines[j])
         if m2:
             cur[m2.group(1)] = m2.group(2).strip()
     return out
@@ -1167,8 +1177,24 @@ def _check_json_has(args, spec, iid, phase):
     return True, 'pointer ok'
 
 
-def _evaluate_criteria(spec, iid, phase, tiers):
+def _step_na_reason(step):
+    """state 步骤的 N/A 理由（`reason` 优先，回落 `skip_reason`）。"""
+    if not isinstance(step, dict):
+        return ''
+    return str(step.get('reason') or step.get('skip_reason') or '').strip()
+
+
+def _evaluate_criteria(spec, iid, phase, tiers, step=None):
+    """求值 node-spec 的 exit_criteria。
+
+    ★ M2b 批次 1（#105）：`step.status == 'not_applicable'` ⇒ 全部判据记
+      `not_applicable` + `n/a(<reason>)`，**不执行任何检查器**。
+      根因：N/A 节点（如零前端改动的 `05/step-0-frontend-build`）的 slow `cmd_exit`
+      曾真跑 `npm run build` 并写 `dist/`（越界执行 + 副作用）。
+    """
     artifact = _expand_path(spec.get('artifact'), spec, iid, phase) if spec.get('artifact') else ''
+    na_reason = _step_na_reason(step)
+    is_na = isinstance(step, dict) and str(step.get('status') or '') == 'not_applicable'
     checks = {
         'file_exists': _check_file_exists,
         'has_headings': _check_has_headings,
@@ -1188,6 +1214,11 @@ def _evaluate_criteria(spec, iid, phase, tiers):
         tier = str(c.get('tier') or ('slow' if check in ('cmd_zero', 'cmd_exit', 'judge_json') else 'fast')).lower()
         args = c.get('args') or {}
         item = {'id': cid, 'desc': desc, 'check': check, 'tier': tier, 'blocking': False}
+        if is_na:
+            item['result'] = 'not_applicable'
+            item['evidence'] = 'n/a(%s)' % (na_reason or 'state=not_applicable 但理由缺失')
+            out.append(item)
+            continue
         if tier not in tiers:
             item['result'] = 'not_run'
             item['evidence'] = '需 --slow 未启用' if tier == 'slow' else '本层未启用'
@@ -1215,7 +1246,8 @@ def _evaluate_criteria(spec, iid, phase, tiers):
 
 
 def _criteria_summary(items):
-    s = {'total': len(items), 'pass': 0, 'fail': 0, 'skipped': 0, 'not_run': 0}
+    s = {'total': len(items), 'pass': 0, 'fail': 0, 'skipped': 0, 'not_run': 0,
+         'not_applicable': 0}
     for x in items:
         r = x.get('result')
         if r in s:
@@ -1275,6 +1307,8 @@ def _assert_payload(view, iid, ref='', tiers=None):
                           else '无可执行步骤')
         return base
     target_ref = ref or str(step.get('node_spec_ref') or '')
+    step_state = {'step_status': str(step.get('status') or ''),
+                  'na_reason': _step_na_reason(step)}
     if not target_ref:
         node = {'ref': '', 'hash': '', 'status': 'unconfigured', 'version': None,
                 'definition_source': 'none'}
@@ -1282,15 +1316,18 @@ def _assert_payload(view, iid, ref='', tiers=None):
                         'mandatory': step.get('mandatory') == 'true',
                         'node_spec': node,
                         'criteria_summary': {'total': 0, 'pass': 0, 'fail': 0,
-                                             'skipped': 0, 'not_run': 0},
+                                             'skipped': 0, 'not_run': 0,
+                                             'not_applicable': 0},
                         'write_guard': {'violations': [], 'scanned': False},
                         'exit_criteria': []}
+        base['next'].update(step_state)
         return base
     pinned = str(step.get('node_spec_hash') or '')
     node, spec = _node_view(target_ref, pinned, explicit)
     items = []
     if spec is not None:
-        items, _artifact = _evaluate_criteria(spec, iid, target_ref.split('/', 1)[0], tiers)
+        items, _artifact = _evaluate_criteria(spec, iid, target_ref.split('/', 1)[0], tiers,
+                                              step=step)
     base['next'] = {'step_id': step.get('id', ''),
                     'name': step.get('name', ''),
                     'mandatory': step.get('mandatory') == 'true',
@@ -1298,6 +1335,7 @@ def _assert_payload(view, iid, ref='', tiers=None):
                     'criteria_summary': _criteria_summary(items),
                     'write_guard': {'violations': [], 'scanned': False},
                     'exit_criteria': items}
+    base['next'].update(step_state)
     return base
 
 
@@ -1328,11 +1366,15 @@ def _render_assert_human(out):
         say('           NODE_SPEC %s v%s · %s · hash %s%s' % (
             ns.get('ref', ''), ns.get('version', '?'), status, ns.get('hash', ''), extra))
         cs = nxt.get('criteria_summary') or {}
-        say('CRITERIA   本 node %d 条 · 过 %d · 未过 %d · 跳过 %d · 未运行 %d' % (
+        say('CRITERIA   本 node %d 条 · 过 %d · 未过 %d · 跳过 %d · 未运行 %d · N/A %d' % (
             cs.get('total', 0), cs.get('pass', 0), cs.get('fail', 0),
-            cs.get('skipped', 0), cs.get('not_run', 0)))
+            cs.get('skipped', 0), cs.get('not_run', 0), cs.get('not_applicable', 0)))
+        if nxt.get('step_status') == 'not_applicable':
+            say('STEP_STATE not_applicable · 跳过全部判据（slow 不执行）· reason=%s' % (
+                nxt.get('na_reason') or '（缺失）'))
         for c in nxt.get('exit_criteria') or []:
-            mark = {'pass': '✅', 'fail': '❌', 'skipped': '⚠', 'not_run': '·'}.get(c.get('result'), '?')
+            mark = {'pass': '✅', 'fail': '❌', 'skipped': '⚠', 'not_run': '·',
+                    'not_applicable': 'N/A'}.get(c.get('result'), '?')
             say('  %s %-12s %-16s %-5s %s' % (mark, c.get('id', ''), c.get('desc', ''),
                                               c.get('tier', ''), c.get('evidence', '')))
     guard = out.get('write_guard') or {}
@@ -1647,6 +1689,122 @@ def norm_phase(v):
     if s.isdigit():
         s = s.zfill(2)
     return s
+
+
+# ---------------- ★ M2b 批次 1（#110）：append-steps 的 id/mandatory 校验
+MANDATORY_HELPER = SELF.parent / 'validate-mandatory.py'
+RUNTIME_SUFFIX_RE = re.compile(r'^(?P<base>.+)-\d{2}$')
+# 03 六步定位漏斗子步骤（`step-1.1`~`step-1.6`）：validate-mandatory 视为「已知但非阶段步骤」
+SUBSTEP_RE = re.compile(r'^step-[0-9]+\.[0-9]+$')
+STEP_TABLE_RE = re.compile(
+    r'^\|\s*(step-(?:[0-9]+x?(?:\.[0-9]+)?|fix(?:-[0-9]+)?)(?:-[a-z0-9][a-z0-9.]*)+)\s*\|')
+PHASE_HEAD_RE = re.compile(r'^##\s*阶段[^：:]*[：:]\s*(0[1-7])')
+
+
+def load_mandatory_helper():
+    """按路径加载 validate-mandatory.py（文件名含连字符，无法按名字 import）。失败返回 None。"""
+    if not MANDATORY_HELPER.exists():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location('validate_mandatory', str(MANDATORY_HELPER))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception as exc:                                  # noqa: BLE001
+        log('mandatory helper load failed: ' + repr(exc))
+        return None
+
+
+def parse_phase_step_table():
+    """`engine/flow/phase-steps.md` → {phase: {step_id: mandatory_bool}}（强制列，仅作回落）。
+
+    权威 mandatory 仍是 `complexity-scoring.md` §二（见 validate-mandatory.py 头注）；
+    本表只负责「id 存在性」与「§二 未登记时的默认值」。
+    """
+    path = engine_root() / 'engine' / 'flow' / 'phase-steps.md'
+    if not path.is_file():
+        return {}
+    out, phase = {}, ''
+    for raw in read_text(path).splitlines():
+        line = raw.strip()
+        m = PHASE_HEAD_RE.match(line)
+        if m:
+            phase = m.group(1)
+            out.setdefault(phase, {})
+            continue
+        if re.match(r'^##\s', line):
+            phase = ''
+            continue
+        if not phase:
+            continue
+        m2 = STEP_TABLE_RE.match(line)
+        if not m2:
+            continue
+        cells = [c.strip() for c in line.strip('|').split('|')]
+        flag = cells[2] if len(cells) > 2 else ''
+        out[phase][m2.group(1)] = '✅' in flag
+    return out
+
+
+def _validate_appended_steps(entries, phase, complexity):
+    """落盘前校验 append-steps 的 id / mandatory（#110）。返回 (errors, notes)。"""
+    helper = load_mandatory_helper()
+    if helper is None:
+        return ['append-steps 拒绝：validate-mandatory.py 不可用（无法校验 id/mandatory）'], []
+    try:
+        phase_tables = helper.parse_phase_steps(engine_root())
+        mandatory_rows = helper.parse_mandatory_table(engine_root())
+    except Exception as exc:                                  # noqa: BLE001
+        return ['append-steps 拒绝：phase-steps/complexity-scoring 解析失败（%s）' % exc], []
+    column_table = parse_phase_step_table()
+    phase_ids = list(phase_tables.get(phase) or [])
+    if not phase_ids:
+        return ['append-steps 拒绝：phase-steps.md 缺少阶段 %s 的步骤表' % phase], []
+    all_ids = set(mandatory_rows)
+    for ids in phase_tables.values():
+        all_ids.update(ids)
+    try:
+        comp = helper.norm_complexity(complexity)
+    except Exception:                                          # noqa: BLE001
+        comp = ''
+
+    errors, notes = [], []
+
+    def _base_of(sid):
+        m = RUNTIME_SUFFIX_RE.match(sid)
+        return m.group('base') if m else ''
+
+    for sid, name, st, md, rs in entries:
+        if SUBSTEP_RE.match(sid):
+            notes.append('%s 为漏斗子步骤（step-N.N），跳过 id/mandatory 校验' % sid)
+            continue
+        base = sid if sid in phase_ids else _base_of(sid)
+        if not base or base not in phase_ids:
+            if sid in all_ids:
+                other = [p for p, ids in phase_tables.items() if sid in ids]
+                errors.append('step id 不属于当前阶段 %s：%s（属于阶段 %s；先 phase-advance 再 append）'
+                              % (phase, sid, ','.join(other)))
+            else:
+                errors.append('未知 step id：%s（阶段 %s 的合法 id：%s）'
+                              % (sid, phase, ', '.join(phase_ids)))
+            continue
+        want, source = None, ''
+        row = mandatory_rows.get(base)
+        if row and comp:
+            value, is_na = row[comp]
+            if is_na:
+                notes.append('%s 在 §二 的 %s 档为 N/A，跳过 mandatory 校验' % (base, comp))
+            else:
+                want, source = value, 'complexity-scoring §二（%s）' % comp
+        if want is None and base in (column_table.get(phase) or {}):
+            want, source = column_table[phase][base], 'phase-steps.md 强制列'
+        if want is None:
+            notes.append('%s 未在 §二/强制列登记，按默认 true 处理' % base)
+            continue
+        if bool(md) != bool(want):
+            errors.append('step %s 的 mandatory 应为 %s（依据 %s），实得 %s'
+                          % (sid, 'true' if want else 'false', source, 'true' if md else 'false'))
+    return errors, notes
 
 
 def scan_phase_artifacts(helper, iid, phase):
@@ -2916,6 +3074,17 @@ def main():
             dup = [x[0] for x in entries if x[0] in existing]
             if dup:
                 say('ABORT: step id 已存在: ' + ','.join(dup))
+                return 2
+            # ★ #110：落盘前校验 id / mandatory（对照 phase-steps.md + complexity-scoring §二）
+            phase = norm_phase(get_scalar('\n'.join(lines), 'current_phase', ''))
+            complexity = get_scalar('\n'.join(lines), 'complexity', '')
+            verrs, vnotes = _validate_appended_steps(entries, phase, complexity)
+            for n in vnotes:
+                say('[append-steps] ' + n)
+            if verrs:
+                for e in verrs:
+                    say('[append-steps] ' + e)
+                say('append-steps 拒绝：id/mandatory 与 phase-steps.md / complexity-scoring §二 不符（未写入）')
                 return 2
             block = []
             for sid, name, st, md, rs in entries:

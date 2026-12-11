@@ -1,8 +1,11 @@
 # Gate 1 必检节点：04 / step-3-team-code
 # 判据来源：m2b-gate1-brief.md §5.1 / §8.2 第 5 步（变更文件 ⊆ 任务清单；checkpoint）
+# ★ M2b 批次 1（#104①）：artifact 与 `tools/gate/g2/checkpoint.py` 实际落盘对齐 ——
+#   目录 = `<skill>/runtime/<run-root>/runs/<run-id>/checkpoints/<phase>-<step>/`（无序号），
+#   直跑 checkpoint 不再需要手工镜像 `02-04-…` 旧命名目录。
 step_id: step-3-team-code
 version: 1
-artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/checkpoints/02-04-step-3-team-code/manifest.json"
+artifact: "{engine}/runtime/m2b-gate1/runs/{iteration_id}/checkpoints/04-step-3-team-code/manifest.json"
 exit_criteria:
   - id: ec-checkpoint
     desc: 编码后 checkpoint 已落（含变更集）

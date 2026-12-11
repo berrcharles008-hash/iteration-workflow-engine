@@ -23,6 +23,16 @@ Gate 2 变更（design/m2b-gate2-brief.md §6.2 / §6.3）：
   · `--checkpoint`（默认开）：每节点断言前调 `tools/gate/g2/checkpoint.py snapshot`
   · summary 增 `assert_tiers` / `nodes_source` / `coverage_gaps` / `slow_*` / `checkpoints`
 
+M2b 批次 1 变更（2026-12-11 · #105 / #104②）：
+  · `#105`：state 步骤为 `not_applicable` ⇒ state-apply 全部判据记 `not_applicable`
+      + `n/a(reason)`（slow 不执行）。driver 不再把该节点记 `skipped` 缺口，
+      改为校验「理由非空」+「判据全 n/a」，并在 summary 落 `na_nodes[]` / `slow_na`。
+  · `#104②`：checkpoint 成功后读 manifest，按生效变更集（`change_set_all`，缺省回落
+      `changed_files`）判缺口：
+        - `added_files` 非空且未进入生效变更集 ⇒ `change-set-added-not-changed`
+        - `untracked_files` 含代码后缀（.cs/.csproj/.sln/.sql）⇒ `change-set-untracked-code`
+      （未 `svn add` 的新 .cs 对 `04/step-4-csproj` 不可见 = 假绿）
+
 用法（从任意目录；`--project-root` 指向 0003 这类实例根）：
   python tools/gate/g1/g1-driver.py --project-root <项目根> [--run-id G2-...]
                                     [--nodes 04/step-1-task-list,...] [--required <json>]
@@ -103,7 +113,10 @@ def criteria_view(payload):
     node = payload.get('node_spec') or nxt.get('node_spec') or {}
     crits = payload.get('criteria') or nxt.get('exit_criteria') or nxt.get('criteria') or []
     out = {'ref': node.get('ref') or '', 'hash': node.get('hash') or '',
-           'status': node.get('status') or '', 'criteria': []}
+           'status': node.get('status') or '',
+           'step_status': nxt.get('step_status') or '',
+           'na_reason': nxt.get('na_reason') or '',
+           'criteria': []}
     for c in crits:
         out['criteria'].append({'id': c.get('id'), 'result': c.get('result'),
                                 'tier': c.get('tier'), 'evidence': c.get('evidence', '')})
@@ -115,7 +128,12 @@ def count_by(criteria, field, value):
 
 
 def gaps_for(ref, view):
-    """覆盖率缺口：这些情况 Gate 1 会静默放行，Gate 2 必须记缺口。"""
+    """覆盖率缺口：这些情况 Gate 1 会静默放行，Gate 2 必须记缺口。
+
+    ★ M2b 批次 1（#105）：state 步骤为 `not_applicable` 时，判据全为 `not_applicable`
+      （state-apply 不求值、不执行 slow 命令）。此时只校验「理由非空」与「判据一致」，
+      不再把 `skipped` 记缺口 —— 否则零前端改动的 clean 样本恒 rc=3。
+    """
     gaps = []
     status = view.get('status') or ''
     if status != 'configured':
@@ -125,6 +143,19 @@ def gaps_for(ref, view):
     if not view['criteria']:
         gaps.append({'ref': ref, 'kind': 'no-criteria',
                      'detail': 'node-spec 未声明任何 exit_criteria'})
+    na = count_by(view['criteria'], 'result', 'not_applicable')
+    if str(view.get('step_status') or '') == 'not_applicable':
+        if not str(view.get('na_reason') or '').strip():
+            gaps.append({'ref': ref, 'kind': 'na-no-reason',
+                         'detail': 'state 步骤为 not_applicable 但缺 reason（N/A 必须带理由）'})
+        if na != len(view['criteria']):
+            gaps.append({'ref': ref, 'kind': 'na-criteria-mismatch',
+                         'detail': 'state=N/A 但仅 %d/%d 条判据记 not_applicable'
+                                   % (na, len(view['criteria']))})
+        return gaps
+    if na:
+        gaps.append({'ref': ref, 'kind': 'na-without-state',
+                     'detail': '%d 条判据记 not_applicable，但 state 步骤非 not_applicable' % na})
     n_not_run = count_by(view['criteria'], 'result', 'not_run')
     n_skip = count_by(view['criteria'], 'result', 'skipped')
     if n_not_run:
@@ -134,6 +165,54 @@ def gaps_for(ref, view):
         gaps.append({'ref': ref, 'kind': 'skipped',
                      'detail': '%d 条判据被跳过（多为证据文件缺失）' % n_skip})
     return gaps
+
+
+# #104②：未纳管新增文件若属代码面，变更集不可信（04/step-4-csproj 会假绿）
+CODE_SUFFIXES = ('.cs', '.csproj', '.sln', '.sql')
+
+
+def checkpoint_manifest_path(skill_root, run_root, run_id, ref):
+    phase, _, step = ref.partition('/')
+    return (pathlib.Path(skill_root) / 'runtime' / run_root / 'runs' / run_id
+            / 'checkpoints' / ('%s-%s' % (phase, step)) / 'manifest.json')
+
+
+def change_set_gaps(ref, manifest_path):
+    """按 checkpoint manifest 判「变更集是否可信」（#104②）。
+
+    · `added_files` 非空且未进入生效变更集（`change_set_all`，缺该字段回落 `changed_files`）
+      ⇒ gap `change-set-added-not-changed`（对应 #104 的「added>0 且 changed 不含」判据）
+    · `untracked_files` 含代码后缀 ⇒ gap `change-set-untracked-code`
+      （未 `svn add` 的新 .cs 对 csproj 登记校验不可见 = 假绿）
+    """
+    gaps, info = [], {}
+    p = pathlib.Path(manifest_path)
+    if not p.is_file():
+        return gaps, info
+    try:
+        data = json.loads(p.read_text(encoding='utf-8-sig'))
+    except Exception as exc:
+        return [{'ref': ref, 'kind': 'checkpoint-manifest-unreadable',
+                 'detail': str(exc)[:160]}], info
+    norm = lambda xs: [str(x).replace('\\', '/') for x in (xs or [])]
+    changed = norm(data.get('changed_files'))
+    added = norm(data.get('added_files'))
+    untracked = norm(data.get('untracked_files'))
+    effective = norm(data.get('change_set_all')) or changed
+    eff = set(effective)
+    added_only = [x for x in added if x not in eff]
+    if added_only:
+        gaps.append({'ref': ref, 'kind': 'change-set-added-not-changed',
+                     'detail': 'added=%d 未进入生效变更集（样本: %s）'
+                               % (len(added_only), ', '.join(added_only[:3]))})
+    code_untracked = [x for x in untracked if x.lower().endswith(CODE_SUFFIXES)]
+    if code_untracked:
+        gaps.append({'ref': ref, 'kind': 'change-set-untracked-code',
+                     'detail': '未纳管代码文件 %d 个（样本: %s）'
+                               % (len(code_untracked), ', '.join(code_untracked[:3]))})
+    info = {'changed': len(changed), 'added': len(added), 'untracked': len(untracked),
+            'change_set': len(effective), 'untracked_code': len(code_untracked)}
+    return gaps, info
 
 
 def resolve_nodes(args):
@@ -195,7 +274,9 @@ def main(argv=None):
     checkpoint_py = pathlib.Path(__file__).resolve().parent.parent / 'g2' / 'checkpoint.py'
     iid = args.iteration_id or read_active_iid(skill_root)
 
-    run_id = args.run_id or ('G2-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
+    # ★ #104①：缺省 run-id = 迭代 ID（与 node-spec 的 `{iteration_id}` 路径口径一致；
+    #   需要保留多次运行的证据时显式传 --run-id）
+    run_id = args.run_id or iid or ('G2-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
     out_dir = skill_root / 'runtime' / args.run_root / 'runs' / run_id
     nodes, nodes_source = resolve_nodes(args)
     if args.phases:
@@ -210,7 +291,9 @@ def main(argv=None):
                'nodes_source': nodes_source, 'strict': args.strict,
                'slow': args.slow, 'assert_tiers': ['fast', 'slow'] if args.slow else ['fast'],
                'nodes': [], 'failed': [], 'coverage_gaps': [], 'checkpoints': [],
-               'slow_pass': 0, 'slow_not_run': 0, 'slow_skipped': 0, 'stopped_at': ''}
+               'change_sets': [], 'na_nodes': [],
+               'slow_pass': 0, 'slow_not_run': 0, 'slow_skipped': 0, 'slow_na': 0,
+               'stopped_at': ''}
 
     if args.strict and nodes_source == 'fallback':
         summary['coverage_gaps'].append({'ref': '-', 'kind': 'nodes-source-fallback',
@@ -231,6 +314,17 @@ def main(argv=None):
             if ck.get('ok') is False:
                 summary['coverage_gaps'].append({'ref': ref, 'kind': 'checkpoint-failed',
                                                  'detail': str(ck.get('detail'))[:160]})
+            elif ck.get('ok') is True:
+                mpath = checkpoint_manifest_path(skill_root, args.run_root, run_id, ref)
+                cgaps, cinfo = change_set_gaps(ref, mpath)
+                ck['change_set'] = cinfo
+                summary['change_sets'].append({'ref': ref, 'manifest': str(mpath), **cinfo})
+                if args.strict:
+                    summary['coverage_gaps'].extend(cgaps)
+                if cinfo:
+                    print('[driver] %-34s changed=%d added=%d untracked=%d (untracked_code=%d)' % (
+                        ref, cinfo.get('changed', 0), cinfo.get('added', 0),
+                        cinfo.get('untracked', 0), cinfo.get('untracked_code', 0)))
 
         payload = run_assert(state_apply, ref, slow=args.slow)
         view = criteria_view(payload)
@@ -240,10 +334,14 @@ def main(argv=None):
                    {'at': now_minute(), 'ref': ref, 'payload': payload})
 
         summary['nodes'].append({'ref': ref, 'node_spec': view,
+                                 'step_status': view.get('step_status') or '',
                                  'pass': count_by(view['criteria'], 'result', 'pass'),
                                  'fail': len(fails),
                                  'skipped': count_by(view['criteria'], 'result', 'skipped'),
-                                 'not_run': count_by(view['criteria'], 'result', 'not_run')})
+                                 'not_run': count_by(view['criteria'], 'result', 'not_run'),
+                                 'na': count_by(view['criteria'], 'result', 'not_applicable')})
+        if str(view.get('step_status') or '') == 'not_applicable':
+            summary['na_nodes'].append({'ref': ref, 'reason': view.get('na_reason') or ''})
         for c in view['criteria']:
             if str(c.get('tier') or '') != 'slow':
                 continue
@@ -253,11 +351,14 @@ def main(argv=None):
                 summary['slow_not_run'] += 1
             elif c['result'] == 'skipped':
                 summary['slow_skipped'] += 1
+            elif c['result'] == 'not_applicable':
+                summary['slow_na'] += 1
 
-        print('[driver] %-34s pass=%d fail=%d skipped=%d not_run=%d' % (
+        print('[driver] %-34s pass=%d fail=%d skipped=%d not_run=%d na=%d' % (
             ref, count_by(view['criteria'], 'result', 'pass'), len(fails),
             count_by(view['criteria'], 'result', 'skipped'),
-            count_by(view['criteria'], 'result', 'not_run')))
+            count_by(view['criteria'], 'result', 'not_run'),
+            count_by(view['criteria'], 'result', 'not_applicable')))
 
         if args.strict:
             summary['coverage_gaps'].extend(gaps_for(ref, view))

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""state-apply 回归测试（PERF-1 · T1~T51 · ★ FIX-49 v2.4 更新）
+"""state-apply 回归测试（PERF-1 · T1~T65 · ★ FIX-49 v2.4 更新）
 
 用法（从项目根执行）:
   python {IDE}/skills/iteration-workflow/scripts/run-state-tests.py
@@ -59,6 +59,14 @@
   T47 CSV 目录不可写：state 不污染，rc=1，无半条事件
   T50 step-na：not_applicable+reason / 缺 reason 拒绝 / 同因幂等
   T51 append-steps 第 5 段 reason：落 reason 行 / 重复 id 拒绝
+  T61 append-steps 未知 id：拒绝且零写入（#110）
+  T62 append-steps mandatory 不符 §二：拒绝且提示正确值（#110）
+  T63 append-steps 运行时后缀 `<id>-NN` / 漏斗子步骤 `step-N.N`：放行（R2）
+  T64 append-steps 跨阶段 id：拒绝并提示所属阶段（#110）
+  T65 resume --assert：state=N/A ⇒ 全部判据 not_applicable，slow 不执行（#105）
+
+注：T52~T60 为实例侧「sync-runtime 并集模式」用例（2026-12-10），该特性尚未回流引擎仓库，
+    故本文件跳号保留（回流时补齐）。
 
 退出码: 0 = 全部通过；1 = 存在失败。
 """
@@ -365,7 +373,7 @@ def validate_rc():
 
 
 def main():
-    say('=== state-apply 回归测试（T1~T51 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
+    say('=== state-apply 回归测试（T1~T65 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
     if not APPLY.exists():
         say('找不到 state-apply.py')
         return 1
@@ -1555,15 +1563,87 @@ pack_inputs:
     # T51：append-steps 第 5 段 reason → 落 reason 行；重复 id 拒绝
     setup()
     cs = canon_state()
-    rc, _ = run(['append-steps', '--steps', 'step-C|C|not_applicable|true|N/A 理由 T51'])
+    rc, _ = run(['append-steps', '--steps', 'step-1-task-list|任务清单|not_applicable|true|N/A 理由 T51'])
     t49 = read(cs)
-    rc_dup, _ = run(['append-steps', '--steps', 'step-C|C|pending|true'])
-    ok = (rc == 0 and 'id: "step-C"' in t49
+    rc_dup, _ = run(['append-steps', '--steps', 'step-1-task-list|任务清单|pending|true'])
+    ok = (rc == 0 and 'id: "step-1-task-list"' in t49
           and t49.count('reason: "N/A 理由 T51"') == 1
           and 'status: "not_applicable"' in t49
           and rc_dup == 2)
     check('T51 append-steps reason（第 5 段落盘 / 重复 id 拒绝）', ok,
           'rc={} reason_cnt={} dup={}'.format(rc, t49.count('reason: "N/A 理由 T51"'), rc_dup))
+
+    # T61（#110）：append-steps 未知 id → 拒绝且零写入
+    setup()
+    cs = canon_state()
+    h0 = md5(cs)
+    rc, out = run(['append-steps', '--steps', 'step-3-5|自造步骤|pending|true'])
+    ok = (rc == 2 and md5(cs) == h0 and '未知 step id' in out
+          and 'id: "step-3-5"' not in read(cs))
+    check('T61 append-steps 未知 id 拒绝（零写入）', ok,
+          'rc={} same={} hint={}'.format(rc, md5(cs) == h0, '未知 step id' in out))
+
+    # T62（#110）：append-steps mandatory 不符 §二 → 拒绝且提示正确值
+    setup()
+    cs = canon_state()
+    h0 = md5(cs)
+    rc, out = run(['append-steps', '--steps', 'step-5-build|编译验证|pending|false'])
+    ok = (rc == 2 and md5(cs) == h0 and 'mandatory 应为 true' in out)
+    check('T62 append-steps mandatory 不符拒绝（提示正确值）', ok,
+          'rc={} same={} hint={}'.format(rc, md5(cs) == h0, 'mandatory 应为 true' in out))
+
+    # T63（R2 兼容）：运行时后缀 `<id>-NN` 与漏斗子步骤 `step-N.N` 放行
+    setup()
+    cs = canon_state()
+    rc, out = run(['append-steps', '--steps',
+                   'step-1-5-review-02|任务清单审查|pending|true;step-1.1|漏斗子步骤|pending|true'])
+    t63 = read(cs)
+    ok = (rc == 0 and 'id: "step-1-5-review-02"' in t63 and 'id: "step-1.1"' in t63)
+    check('T63 append-steps 运行时后缀/子步骤放行（R2）', ok, 'rc={}'.format(rc))
+
+    # T64（#110）：跨阶段 id → 拒绝并提示所属阶段
+    setup()
+    cs = canon_state()
+    h0 = md5(cs)
+    rc, out = run(['append-steps', '--steps', 'step-1-summary|迭代总结|pending|true'])
+    ok = (rc == 2 and md5(cs) == h0 and '属于阶段 07' in out)
+    check('T64 append-steps 跨阶段 id 拒绝（提示所属阶段）', ok,
+          'rc={} same={} hint={}'.format(rc, md5(cs) == h0, '属于阶段 07' in out))
+
+    # T65（#105）：resume --assert：state=N/A ⇒ 全部判据 not_applicable，slow 不执行
+    body = seed_state(steps=[('step-na-probe', 'not_applicable')])
+    body = body.replace('    status: "not_applicable"',
+                        '    status: "not_applicable"\n    reason: "T65 零前端改动"')
+    setup(body)                                    # ★ setup 会 rmtree(TESTROOT) ⇒ 夹具须在其后创建
+    ns_dir = TESTROOT / 'node-spec' / '05'
+    ns_dir.mkdir(parents=True, exist_ok=True)
+    (ns_dir / 'step-na-probe.yaml').write_text(
+        'step_id: step-na-probe\n'
+        'version: 1\n'
+        'artifact: "{engine}/runtime/na-probe.log"\n'
+        'exit_criteria:\n'
+        '  - id: ec-file\n'
+        '    desc: 证据文件存在\n'
+        '    check: file_exists\n'
+        '    tier: fast\n'
+        '    args:\n'
+        '      path: "{artifact}"\n'
+        '  - id: ec-slow\n'
+        '    desc: 慢命令（若被求值会失败）\n'
+        '    check: cmd_exit\n'
+        '    tier: slow\n'
+        '    args:\n'
+        '      cmd: "npm run build"\n'
+        '      cwd: "front-end/na-probe-does-not-exist"\n'
+        '      timeout_s: 30\n',
+        encoding='utf-8', newline='')
+    rc, out = run(['resume', '--assert', '--ref', '05/step-na-probe', '--slow', '--json'])
+    na_count = out.count('"result": "not_applicable"')
+    ok = (rc == 0 and '"step_status": "not_applicable"' in out and na_count == 2
+          and 'n/a(T65 零前端改动)' in out and '"result": "fail"' not in out)
+    check('T65 resume --assert N/A 跳过 slow（判据全 n/a）', ok,
+          'rc={} na={} fail={} out={}'.format(rc, na_count,
+                                              '"result": "fail"' in out, out[-300:]))
 
     # 清理夹具：不残留 .lock / owner.json / 临时目录
     shutil.rmtree(TESTROOT, ignore_errors=True)
