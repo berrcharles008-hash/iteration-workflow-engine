@@ -44,7 +44,7 @@
 | # | 事项 | 完成判据 | 证据 | 状态 |
 |:--|:--|:--|:--|:--|
 | 2.1 | 3 个 SQL node-spec：`04/step-0-sql-gen`、`-sql-review`、`-sql-exec` | `validate-node-spec.py` PASS | **完成（2026-12-11）**：`validate-node-spec.py` = **22 文件 / 0 error**（改前 19 + 3；开工单写 23，与实测差 1，以实测为准）· 每节点 1 fast + 1 slow（sql-gen 3 判据 / review 3 / exec 4）· 配套新增 `scripts/check-sql-scripts.py`（gen/review/exec 三模式；正例 3/3 rc=0，反例：DML 无幂等 rc=1、全表 DELETE rc=1、未回滚 `rows_after` 偏移 rc=1）· sql-exec 为「执行段 + 回滚段 + 幂等段」三段配对（非只判 rc=0） | `engine/flow/node-spec/04/` |
-| 2.2 | Gate 4 任务书（样本 `2026-12-08-004-同步日志后端SQL面`、红线 S-1..S-4、20 必检 / 1 N/A） | 任务书批准并冻结 | **完成（草案交付 2026-12-11）**：`design/m2b-gate4-brief.md`（含 20 必检 / 1 N/A 逐节点表、S-1..S-4 逐条定义=本次补的实缺口、证据层口径逐条引附录 A A1–A7、STOP 与回滚点、WBS 双行制）。**批准留痕待补**：§12 Q1–Q5 待用户确认；无异议即冻结 | `design/m2b-gate4-brief.md` |
+| 2.2 | Gate 4 任务书（样本 `2026-12-08-004-同步日志后端SQL面`、红线 S-1..S-4、20 必检 / 1 N/A） | 任务书批准并冻结 | **完成（2026-12-11）**：`design/m2b-gate4-brief.md`（20 必检 / 1 N/A 逐节点表、S-1..S-4 逐条定义、证据层口径引附录 A、STOP 与回滚点、WBS 双行制）。**用户已批准 Q1–Q5（IDE，2026-12-11），文件已置「已批准冻结」**；样本审批摘要见 `runtime/m2b-gate1/runs/2026-12-08-004-…/approval-summary.json` | `design/m2b-gate4-brief.md` |
 | 2.3 | 样本迭代一次干净 `04→05` | `segment-runs.csv` 新行 `pass`、`engine_patch=false`、`reset_count=0` | **完成（2026-12-11，conditionally）**：`G4-FINAL` 20 节点 / 64 判据 / 0 fail / 0 skipped / 0 not_run、`gaps=0`、`ok=true`；`SR-G4-2026-12-08-004-1` = pass / **engine_patch=true**（D-1 白名单）/ reset=0 ⇒ 不计 clean，`consecutive_count` 保持 3 | `design/m2b-gate4-result-2026-12-11.md` |
 | 2.4 | SQL 面 clean 达成，SQL 覆盖闭环 | SQL 节点全 `completed`，N/A 带 reason | **完成（2026-12-11）**：gen/review/exec 三节点 fast+slow **全部实际执行**（`slow_skipped=0`）；三段配对 executed=1 / restored=true / rerun_rc=0；唯一 N/A = 前端构建（带 reason）。**「clean」按严格口径未达成**（窗口内 engine patch），SQL 覆盖本身已闭环 | 同上 |
 
@@ -54,9 +54,9 @@
 
 | # | 事项 | 完成判据 | 证据 | 状态 |
 |:--|:--|:--|:--|:--|
-| 3.1 | 范围裁定落定（04→05 单区段；06/07 边界确认） | 决策记录 | roadmap §9.3 | 待批次 2 |
-| 3.2 | 全量估时（按现有 node-spec/driver 基线重估，不复用 12-03 草案数字） | 估时表 + 依据 | `design/` 估时文档 | 待批次 2 |
-| 3.3 | 用户批准 M2b 全量 | 批准记录 | — | 待批次 2 |
+| 3.1 | 范围裁定落定（04→05 单区段；06/07 边界确认） | 决策记录 | roadmap §9.3 | 未开工（依赖已解除 2026-12-11） |
+| 3.2 | 全量估时（按现有 node-spec/driver 基线重估，不复用 12-03 草案数字） | 估时表 + 依据 | `design/` 估时文档 | 未开工（依赖已解除 2026-12-11） |
+| 3.3 | 用户批准 M2b 全量 | 批准记录 | — | 未开工（依赖已解除 2026-12-11） |
 
 **批次完成判据**：3.1–3.3 全完成，全量进入批准态。
 
