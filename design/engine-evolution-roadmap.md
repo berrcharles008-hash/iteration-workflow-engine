@@ -3,7 +3,7 @@
 > 状态：**规划稿 v3（定位修订：实验清单，非交付承诺）**
 > 下游：M1 接口契约已出稿 → [`m1-resume-contract.md`](m1-resume-contract.md)
 > 评审：**已按 v1 清单修订，待复审** → [`engine-evolution-review-kit.md`](engine-evolution-review-kit.md)
-> 建立：2026-12-02｜最后更新：2026-12-02（v3 定位修订）
+> 建立：2026-12-02｜最后更新：2026-12-11（里程碑状态同步：Gate 3 条件通过、`consecutive_count=3` 达成）
 > 来源：用户判断「AI coding 的重点是自主 loop 闭环，迭代工作流不该停留在 skill 形态」
 > 范围：演进假设与投资顺序 + 验证闭环机制；**不是必须完成的路线承诺**
 > 不涉及：具体实施细节（见下游契约）、LoopForge 平台版能力移植（见 `run-health-scoring.md` §5）
@@ -157,11 +157,11 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | **M0** | 手动执行（现状） | 基线 | — | — | — |
 | **M1** | 判据化试点 | **试点（1 个真实节点）** | 选定节点 + baseline 数据 | 3–5 人日；不改造七阶段 | §5 M1 |
 | **M2a** | 验证可编程 | **独立评估** | M1 试点通过 + 05 验证痛点量化 | 15–25 人日评估上限；未过即停 | §5 M2a |
-| **M2b** | 可脱手 | **条件启动** | M1 + M2a 均通过 | Gate 1 已 Go；Gate 2 未估；全量未承诺 | §5 M2b |
+| **M2b** | 可脱手 | **条件启动** | M1 + M2a 均通过 | Gate 1/2=Go；毕业判据已达成（`consecutive_count=3`，2026-12-09）；全量未批准 | §5 M2b |
 | **M3** | 自愈 / 自改写 | **研究假设，不排期** | 需单独立项与证据 | 未估算 | §5 M3 |
 | **M4** | 阶段消失 | **研究方向** | 不排期 | 未估算 | §5 M4 |
 
-> **里程碑状态（2026-12-08）**：M1=done（试点 3/3，Go/No-Go=继续评估 M2a；M1-BACKFLOW=done）；M2a=done（GO）；M2b=Gate 0 Go；**Gate 1=Go**（13 必检 / 41 判据，`consecutive_count=1`）；**Gate 2=Go**（17 必检 / 52 判据，`consecutive_count=2`，见 `design/m2b-gate2-result-2026-12-08.md`）；**Gate 3 任务书已批准**（样本 A · REQ-004-B2 写面，改造入库 `014b6b6`），待样本迭代 04→05；M2b 全量未批准。
+> **里程碑状态（2026-12-11 更新）**：M1=done（试点 3/3，Go/No-Go=继续评估 M2a；M1-BACKFLOW=done）；M2a=done（GO）；M2b=Gate 0 Go；**Gate 1=Go**（13 必检 / 41 判据，`consecutive_count=1`）；**Gate 2=Go**（17 必检 / 52 判据，`consecutive_count=2`，见 `design/m2b-gate2-result-2026-12-08.md`）；**Gate 3 = conditionally-go（2026-12-09）**——样本 `2026-12-08-003-字段映射写面` 17 节点 / 52 判据全 pass，窗口内修 `#103` ⇒ `engine_patch=true`，用户裁定不计 clean，`consecutive_count` 保持 2；**补跑 clean 样本达成毕业判据（2026-12-09）**——`2026-12-09-001-同步日志只读接口`（`SR-GC-…-1`，`engine_patch=false`）⇒ **`consecutive_count=3`**；M2b 全量未批准、Gate 4 SQL 面未立项。
 
 > **工期口径**：只对已立项范围有效；M3/M4 不给交付工期。任何“必须完成”的表述都不成立。
 
@@ -255,9 +255,9 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 
 #### M2b · 可脱手
 
-**状态**：Gate 0 Go；**Gate 1=Go / Gate 2=Go（2026-12-08）**——Gate 2：样本 `2026-12-08-002-字段映射只读接口` 1 次干净 `04→05`，17 必检 / 52 判据全 pass，`consecutive_count=2`，证据 `design/m2b-gate2-result-2026-12-08.md`；**Gate 3 任务书已批准、工程改造已入库（`014b6b6`）**——样本 A · REQ-004-B2 写面，待样本迭代 `04→05`；M2b 全量未批准。
+**状态（2026-12-11 更新）**：Gate 0 Go；**Gate 1=Go / Gate 2=Go（2026-12-08）**——Gate 2：样本 `2026-12-08-002-字段映射只读接口` 1 次干净 `04→05`，17 必检 / 52 判据全 pass，`consecutive_count=2`，证据 `design/m2b-gate2-result-2026-12-08.md`；**Gate 3 = conditionally-go（2026-12-09）**——样本 `2026-12-08-003-字段映射写面`（REQ-004-B2 写面）17 节点 / 52 判据全 pass、`gaps=0`，但窗口内修 `#103`（`g1-real-link` 正则大小写）⇒ `engine_patch=true`，用户裁定「条件通过、不计 clean」，`consecutive_count` 保持 2；**无独立 result 文档**，结案证据见 0003 项目 `docs/iterations/2026-12-08-003-字段映射写面/07-迭代回顾.md` 与 `segment-runs.csv`（`SR-G3-…-1`）。**补跑 clean 样本后毕业判据达成（2026-12-09）**——`2026-12-09-001-同步日志只读接口`（`SR-GC-…-1`）`engine_patch=false`、17 节点全 pass，**`consecutive_count=3`**；**M2b 全量仍未批准**。
 
-**待办（2026-12-08 已登记，均未立项）**：① Gate 3 样本 `2026-12-08-003-字段映射写面`（REQ-004-B2，17 必检 / 4 N/A，红线 W-1..W-4）；② Gate 4 SQL 面 `2026-12-08-004-同步日志后端SQL面`（REQ-012-B + 前置 3 个 SQL node-spec，20 必检 / 1 N/A，新红线 S-1..S-4）；③ M2b 全量估时与批准（前置 = ②结果；至今未估）。
+**待办（2026-12-11 更新，均未立项）**：① ~~Gate 3 样本~~ 已跑（conditionally-go，2026-12-09，见上）；② Gate 4 SQL 面 `2026-12-08-004-同步日志后端SQL面`（REQ-012-B + 前置 3 个 SQL node-spec，20 必检 / 1 N/A，新红线 S-1..S-4）**未立项**；③ M2b 全量估时与批准（前置 = ②结果；至今未估）。
 
 **目标**：在 M2a 的验证通道之上，让两个区段可连续推进
 **毕业判据**：单区段连续跑完 3 次，人工介入 ≤ 1 次/区段，且介入类型仅为「口径不清 / 风险接受」
@@ -274,7 +274,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 
 **不做**：不把 06 上线执行自动化。业务风险不匹配，保留人工触发。
 
-> M2b 是**条件启动**，不是交付承诺；Gate 1 已 Go（结果与残留见 `design/m2b-gate1-result-2026-12-08.md`，含人日未计量、slow 证据拼接、checkpoint 未项目化三项待 Gate 2 修）；Gate 2 尚未估时；M2b 全量仍未估。
+> M2b 是**条件启动**，不是交付承诺；Gate 1 已 Go（结果与残留见 `design/m2b-gate1-result-2026-12-08.md`，含人日未计量、slow 证据拼接、checkpoint 未项目化三项待 Gate 2 修）；Gate 2 已估（estimated 5.00 / measured 1.60，双行制 ≤7）；Gate 3 条件通过、补跑 clean 样本使 `consecutive_count=3` 达成毕业判据；**M2b 全量仍未批准、未估时**（前置 = Gate 4 SQL 面结果）。
 
 ---
 
