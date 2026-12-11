@@ -11,7 +11,7 @@
 | 批次 | 名称 | 依赖 | 估算（草案） | 状态 |
 |:--|:--|:--|:--|:--|
 | 1 | 工具债清算 | 无 | 2–3 人日 | **完成**（2026-12-11） |
-| 2 | Gate 4 SQL 面 | 批次 1 | 4–6 人日 | **进行中**（2.1/2.2 完成 2026-12-11；2.3/2.4 未立项） |
+| 2 | Gate 4 SQL 面 | 批次 1 | 4–6 人日 | **完成（conditionally-go，2026-12-11）**：2.1/2.2/2.3/2.4 全落地；SQL 面首次真跑全 pass，但因窗口内修慢命令白名单记 `engine_patch=true` |
 | 3 | 全量裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | 待批次 2 |
 | 4 | 最小 headless driver | 批次 3 裁定 | 8–14 人日（需重估） | 未开工 |
 
@@ -45,8 +45,8 @@
 |:--|:--|:--|:--|:--|
 | 2.1 | 3 个 SQL node-spec：`04/step-0-sql-gen`、`-sql-review`、`-sql-exec` | `validate-node-spec.py` PASS | **完成（2026-12-11）**：`validate-node-spec.py` = **22 文件 / 0 error**（改前 19 + 3；开工单写 23，与实测差 1，以实测为准）· 每节点 1 fast + 1 slow（sql-gen 3 判据 / review 3 / exec 4）· 配套新增 `scripts/check-sql-scripts.py`（gen/review/exec 三模式；正例 3/3 rc=0，反例：DML 无幂等 rc=1、全表 DELETE rc=1、未回滚 `rows_after` 偏移 rc=1）· sql-exec 为「执行段 + 回滚段 + 幂等段」三段配对（非只判 rc=0） | `engine/flow/node-spec/04/` |
 | 2.2 | Gate 4 任务书（样本 `2026-12-08-004-同步日志后端SQL面`、红线 S-1..S-4、20 必检 / 1 N/A） | 任务书批准并冻结 | **完成（草案交付 2026-12-11）**：`design/m2b-gate4-brief.md`（含 20 必检 / 1 N/A 逐节点表、S-1..S-4 逐条定义=本次补的实缺口、证据层口径逐条引附录 A A1–A7、STOP 与回滚点、WBS 双行制）。**批准留痕待补**：§12 Q1–Q5 待用户确认；无异议即冻结 | `design/m2b-gate4-brief.md` |
-| 2.3 | 样本迭代一次干净 `04→05` | `segment-runs.csv` 新行 `pass`、`engine_patch=false`、`reset_count=0` | G4 结果文档 | 未立项 |
-| 2.4 | SQL 面 clean 达成，SQL 覆盖闭环 | SQL 节点全 `completed`，N/A 带 reason | 同上 | 未立项 |
+| 2.3 | 样本迭代一次干净 `04→05` | `segment-runs.csv` 新行 `pass`、`engine_patch=false`、`reset_count=0` | **完成（2026-12-11，conditionally）**：`G4-FINAL` 20 节点 / 64 判据 / 0 fail / 0 skipped / 0 not_run、`gaps=0`、`ok=true`；`SR-G4-2026-12-08-004-1` = pass / **engine_patch=true**（D-1 白名单）/ reset=0 ⇒ 不计 clean，`consecutive_count` 保持 3 | `design/m2b-gate4-result-2026-12-11.md` |
+| 2.4 | SQL 面 clean 达成，SQL 覆盖闭环 | SQL 节点全 `completed`，N/A 带 reason | **完成（2026-12-11）**：gen/review/exec 三节点 fast+slow **全部实际执行**（`slow_skipped=0`）；三段配对 executed=1 / restored=true / rerun_rc=0；唯一 N/A = 前端构建（带 reason）。**「clean」按严格口径未达成**（窗口内 engine patch），SQL 覆盖本身已闭环 | 同上 |
 
 **批次完成判据**：2.1–2.4 全完成，SQL 面无未验缺口。
 
@@ -80,6 +80,7 @@
 | 2026-12-11 | 建立台账；批次 1–4 登记，状态均为未开工/未立项 |
 | 2026-12-11 | 批次 1（1.1–1.5）落地 + 附录 A；1.6 回归进行中（详见各行证据） |
 | 2026-12-11 | `#111` union-mode 回流完成（A6 **4 → 0**）；批次 2 开工，2.1（3 个 SQL node-spec + 校验器）/ 2.2（Gate 4 任务书草案）完成；2.3/2.4 仍未立项 |
+| 2026-12-11 | **批次 2 收口**：2.3（样本 `2026-12-08-004` 一次 `04→05`，`G4-FINAL` 20 节点 / 64 判据 / gaps=0）+ 2.4（SQL 三节点全 completed、三段配对）完成，结果 **conditionally-go**——窗口内修 `SLOW_CMD_PREFIX`（加 python，`0b0dd51`）⇒ `engine_patch=true`；结果文档 `design/m2b-gate4-result-2026-12-11.md`；`SR-G4-2026-12-08-004-1` 入 `segment-runs.csv` |
 
 ---
 

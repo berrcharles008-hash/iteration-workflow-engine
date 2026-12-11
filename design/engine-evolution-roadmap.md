@@ -257,7 +257,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 
 **状态（2026-12-11 更新）**：Gate 0 Go；**Gate 1=Go / Gate 2=Go（2026-12-08）**——Gate 2：样本 `2026-12-08-002-字段映射只读接口` 1 次干净 `04→05`，17 必检 / 52 判据全 pass，`consecutive_count=2`，证据 `design/m2b-gate2-result-2026-12-08.md`；**Gate 3 = conditionally-go（2026-12-09）**——样本 `2026-12-08-003-字段映射写面`（REQ-004-B2 写面）17 节点 / 52 判据全 pass、`gaps=0`，但窗口内修 `#103`（`g1-real-link` 正则大小写）⇒ `engine_patch=true`，用户裁定「条件通过、不计 clean」，`consecutive_count` 保持 2；**无独立 result 文档**，结案证据见 0003 项目 `docs/iterations/2026-12-08-003-字段映射写面/07-迭代回顾.md` 与 `segment-runs.csv`（`SR-G3-…-1`）。**补跑 clean 样本后毕业判据达成（2026-12-09）**——`2026-12-09-001-同步日志只读接口`（`SR-GC-…-1`）`engine_patch=false`、17 节点全 pass，**`consecutive_count=3`**；**M2b 全量仍未批准**。
 
-**待办（2026-12-11 更新，均未立项）**：① ~~Gate 3 样本~~ 已跑（conditionally-go，2026-12-09，见上）；② Gate 4 SQL 面 `2026-12-08-004-同步日志后端SQL面`（REQ-012-B + 前置 3 个 SQL node-spec，20 必检 / 1 N/A，新红线 S-1..S-4）**立项准备完成**（2026-12-11：3 个 node-spec + `design/m2b-gate4-brief.md` 草案；2.3/2.4 执行未开始）；③ M2b 全量估时与批准（前置 = ②结果；至今未估）。
+**待办（2026-12-11 更新）**：① ~~Gate 3 样本~~ 已跑（conditionally-go，2026-12-09，见上）；② ~~Gate 4 SQL 面~~ **已跑（conditionally-go，2026-12-11）**——样本 `2026-12-08-004-同步日志后端SQL面`：`G4-FINAL` 20 节点 / 64 判据 / 0 fail / 0 skip、`gaps=0`，SQL 三节点 fast+slow 全执行、三段配对成立；**窗口内修 `SLOW_CMD_PREFIX` 加 python ⇒ `engine_patch=true`**（严格不计 clean，`consecutive_count` 保持 3），见 `design/m2b-gate4-result-2026-12-11.md`；③ M2b 全量估时与批准（前置 = ②结果，现已具备；尚未估）。
 
 **写面 clean 口径（2026-12-11 拍板）**：Gate 3 写面以 **conditionally-go** 结案——17/52 全 pass、`05-write-rollback.json` 实测 `steps_total=6` / `restored=true` / 回基线 349/349，折扣仅 `#103` 工具修复致 `engine_patch=true`。**不补写面 clean 样本**；仅当全量验收明确要求「每种样本形状各一次 clean」时才补（成本 = 业务 1.0–1.5 + 工程 1–2 人日）。
 
@@ -283,7 +283,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | 批次 | 内容 | 依赖 | 估算（草案，需重估） | 状态 |
 |:--|:--|:--|:--|:--|
 | 1 | 工具债：`#104` checkpoint 路径 + 新文件假绿、`#105` N/A 跳过 slow、`#110` append-steps 校验 mandatory、证据层口径入 Gate 模板 | 无 | 2–3 人日 | 未开工 |
-| 2 | Gate 4 SQL 面：3 个 SQL node-spec + SQL 样本 + 红线 S-1..S-4 | 批次 1 | 4–6 人日 | **进行中**（2.1/2.2 完成 2026-12-11；2.3/2.4 未立项） |
+| 2 | Gate 4 SQL 面：3 个 SQL node-spec + SQL 样本 + 红线 S-1..S-4 | 批次 1 | 4–6 人日 | **完成（conditionally-go，2026-12-11）**：2.1/2.2/2.3/2.4 全落地；SQL 面首次真跑全 pass，窗口内 1 次 engine patch |
 | 3 | 全量范围裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | 待批次 2 |
 | 4 | 最小 headless driver：复用 `tools/session-hub/runner.js` + `tools/gate/g1/g1-driver.py`，只打通 04→05 自动推进 + 1 个人审点 STOP + 审批摘要 | 批次 3 裁定 | 8–14（12-03 草案 12–18，需重估） | 可选增强 |
 
