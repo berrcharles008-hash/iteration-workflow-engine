@@ -33,6 +33,11 @@
 `engine/state/state-protocol.md` · `scripts/run-state-tests.py` · `scripts/sync-runtime.py`。
 本批已把 `scripts/state-apply.py` 的 A6 差异清零；这 4 项属另一特性回流，不纳入批次 1（改动面超出 1.1–1.6）。
 
+**裁定 A（2026-12-11 用户拍板）**：**接受 A6=4 水位**，登记为 Gate 4 立项前的独立小任务
+（估 0.5–1 人日：搬 `sync-runtime.py` 并集实现 + `startup-protocol.md` / `state-protocol.md` 两处文档 +
+实例侧 T52–T60 用例，改完跑双套回归到 A6=0）。台账登记 = 项目侧 `runtime/TOOLING-TODO.md` **#111**（open）。
+⇒ 批次 2 可**并行准备**（SQL node-spec 与任务书不依赖该项），但 Gate 4 **首次 clean 跑**前应把 #111 关闭。
+
 ## 批次 2：Gate 4 SQL 面
 
 | # | 事项 | 完成判据 | 证据 | 状态 |
