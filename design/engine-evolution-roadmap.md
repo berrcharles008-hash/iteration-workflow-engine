@@ -161,7 +161,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | **M3** | 自愈 / 自改写 | **研究假设，不排期** | 需单独立项与证据 | 未估算 | §5 M3 |
 | **M4** | 阶段消失 | **研究方向** | 不排期 | 未估算 | §5 M4 |
 
-> **里程碑状态（2026-12-11 更新）**：M1=done（试点 3/3，Go/No-Go=继续评估 M2a；M1-BACKFLOW=done）；M2a=done（GO）；M2b=Gate 0 Go；**Gate 1=Go**（13 必检 / 41 判据，`consecutive_count=1`）；**Gate 2=Go**（17 必检 / 52 判据，`consecutive_count=2`，见 `design/m2b-gate2-result-2026-12-08.md`）；**Gate 3 = conditionally-go（2026-12-09）**——样本 `2026-12-08-003-字段映射写面` 17 节点 / 52 判据全 pass，窗口内修 `#103` ⇒ `engine_patch=true`，用户裁定不计 clean，`consecutive_count` 保持 2；**补跑 clean 样本达成毕业判据（2026-12-09）**——`2026-12-09-001-同步日志只读接口`（`SR-GC-…-1`，`engine_patch=false`）⇒ **`consecutive_count=3`**；M2b 全量未批准、Gate 4 SQL 面未立项。
+> **里程碑状态（2026-12-11 更新）**：M1=done（试点 3/3，Go/No-Go=继续评估 M2a；M1-BACKFLOW=done）；M2a=done（GO）；M2b=Gate 0 Go；**Gate 1=Go**（13 必检 / 41 判据，`consecutive_count=1`）；**Gate 2=Go**（17 必检 / 52 判据，`consecutive_count=2`，见 `design/m2b-gate2-result-2026-12-08.md`）；**Gate 3 = conditionally-go（2026-12-09）**——样本 `2026-12-08-003-字段映射写面` 17 节点 / 52 判据全 pass，窗口内修 `#103` ⇒ `engine_patch=true`，用户裁定不计 clean，`consecutive_count` 保持 2；**补跑 clean 样本达成毕业判据（2026-12-09）**——`2026-12-09-001-同步日志只读接口`（`SR-GC-…-1`，`engine_patch=false`）⇒ **`consecutive_count=3`**；M2b 全量未批准、Gate 4 SQL 面未立项；**2026-12-11 拍板**：范围收缩 04→05 单区段、写面记 conditionally-go、最小 headless 排批次 4、`#105` 入批次 1。
 
 > **工期口径**：只对已立项范围有效；M3/M4 不给交付工期。任何“必须完成”的表述都不成立。
 
@@ -233,7 +233,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 ### M2 · 条件启动（M2a / M2b）
 
 **门槛**：M1 毕业
-**总目标**：01→03、04→05 两个区段可连续跑完，人只在区段边界出现
+**总目标（2026-12-11 拍板收缩）**：**04→05 单区段**可连续跑完，人只在区段边界出现；**01→03 明确排除**（决策与证伪条件见本节末「剩余批次与决策」）。
 **结构约束**：M2a 是独立门槛，**M2a 未通过不得启动 M2b**；不得把验证通道的工期藏进 driver 估算。
 
 #### M2a · 验证可编程（独立评估，不默认立项）
@@ -259,7 +259,9 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 
 **待办（2026-12-11 更新，均未立项）**：① ~~Gate 3 样本~~ 已跑（conditionally-go，2026-12-09，见上）；② Gate 4 SQL 面 `2026-12-08-004-同步日志后端SQL面`（REQ-012-B + 前置 3 个 SQL node-spec，20 必检 / 1 N/A，新红线 S-1..S-4）**未立项**；③ M2b 全量估时与批准（前置 = ②结果；至今未估）。
 
-**目标**：在 M2a 的验证通道之上，让两个区段可连续推进
+**写面 clean 口径（2026-12-11 拍板）**：Gate 3 写面以 **conditionally-go** 结案——17/52 全 pass、`05-write-rollback.json` 实测 `steps_total=6` / `restored=true` / 回基线 349/349，折扣仅 `#103` 工具修复致 `engine_patch=true`。**不补写面 clean 样本**；仅当全量验收明确要求「每种样本形状各一次 clean」时才补（成本 = 业务 1.0–1.5 + 工程 1–2 人日）。
+
+**目标**：在 M2a 的验证通道之上，让 **04→05 单区段**可连续推进
 **毕业判据**：单区段连续跑完 3 次，人工介入 ≤ 1 次/区段，且介入类型仅为「口径不清 / 风险接受」
 
 **「跑完」定义**：区段内全部 `mandatory` node 达到 `completed` 且 `exit_criteria` 全部 pass（或 `not_applicable` 且附理由）；无 open blocker；已产生 `segment_complete` 事件；期间无回滚、无返工。
@@ -275,6 +277,21 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 **不做**：不把 06 上线执行自动化。业务风险不匹配，保留人工触发。
 
 > M2b 是**条件启动**，不是交付承诺；Gate 1 已 Go（结果与残留见 `design/m2b-gate1-result-2026-12-08.md`，含人日未计量、slow 证据拼接、checkpoint 未项目化三项待 Gate 2 修）；Gate 2 已估（estimated 5.00 / measured 1.60，双行制 ≤7）；Gate 3 条件通过、补跑 clean 样本使 `consecutive_count=3` 达成毕业判据；**M2b 全量仍未批准、未估时**（前置 = Gate 4 SQL 面结果）。
+
+**剩余批次与决策（2026-12-11 拍板）**
+
+| 批次 | 内容 | 依赖 | 估算（草案，需重估） | 状态 |
+|:--|:--|:--|:--|:--|
+| 1 | 工具债：`#104` checkpoint 路径 + 新文件假绿、`#105` N/A 跳过 slow、`#110` append-steps 校验 mandatory、证据层口径入 Gate 模板 | 无 | 2–3 人日 | 未开工 |
+| 2 | Gate 4 SQL 面：3 个 SQL node-spec + SQL 样本 + 红线 S-1..S-4 | 批次 1 | 4–6 人日 | 未立项 |
+| 3 | 全量范围裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | 待批次 2 |
+| 4 | 最小 headless driver：复用 `tools/session-hub/runner.js` + `tools/gate/g1/g1-driver.py`，只打通 04→05 自动推进 + 1 个人审点 STOP + 审批摘要 | 批次 3 裁定 | 8–14（12-03 草案 12–18，需重估） | 可选增强 |
+
+> 事项级进度、完成判据与证据见唯一台账 [`m2b-batch-tracker.md`](m2b-batch-tracker.md)。
+
+**01→03 排除理由（2026-12-11 拍板）**：4 个用户确认均在区段内部（01/`step-4`、02/`step-2`、02/`step-5`、03/`step-6`），与「人只在区段边界出现」结构性冲突；01/02 的 node-spec 覆盖为 0（03 仅 1 个），补约 20 个估 P50 12–18。**证伪/重启条件**：若 M2b 全量目标改为「七阶段一次不搬状态」，重新评估本项，工期翻倍。
+
+**headless driver 口径（2026-12-11 拍板）**：当前 3 次 clean 为「人驱动 + 断言编排」，`g1-driver.py` 明确「不执行业务步骤、不写 state」；「可脱手」要名副其实需批次 4。**证伪条件**：若 `tools/session-hub/runner.js` 无法在非交互模式稳定跑子 Agent，退回「人机协作 + 断言编排」并重定义 M2b 结论。
 
 ---
 
@@ -536,6 +553,15 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | M3 / M4 | M3 研究假设、不排期；M4 仅研究方向 | §4；§5 M3 / M4 |
 | 推断边界 | 01–03 允许探索性备选；04–05 执行态才强制“下一步由 `resume` 给出” | §3.4；§5 M1 |
 | 试点停止 | 维护成本高于收益、误判返工、需改核心结构、无法回退，任一命中即停 | §0.1 |
+
+### 9.3 v2.4 里程碑拍板（作者裁决，2026-12-11）
+
+| 事项 | 作者决定 | 落点 |
+|:--|:--|:--|
+| M2b 范围 | 收缩为 **04→05 单区段**；01→03 排除，附证伪条件 | §5 M2b 总目标 / 剩余批次 |
+| 写面 clean | 不补；Gate 3 以 conditionally-go 结案，显式记录 | §5 M2b 写面 clean 口径 |
+| headless driver | 做**最小版**，排批次 4（复用 `session-hub/runner.js` + `g1-driver.py`） | §5 M2b 剩余批次 |
+| `dist/` 副作用 | 修 `#105`（N/A 跳过 slow），`dist/` 保留不还原（已 `svn:ignore`，23M） | §5 M2b 批次 1 |
 
 ---
 
