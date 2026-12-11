@@ -1059,7 +1059,8 @@ def _check_cmd_zero(args, spec, iid, phase):
 
 
 SLOW_CMD_PREFIX = ('npm', 'npm.cmd', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe',
-                   'dotnet', 'dotnet.exe', 'msbuild', 'msbuild.exe')
+                   'dotnet', 'dotnet.exe', 'msbuild', 'msbuild.exe',
+                   'python', 'python.exe')
 
 
 def _check_cmd_exit(args, spec, iid, phase):
