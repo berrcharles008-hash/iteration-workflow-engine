@@ -577,6 +577,7 @@ def main(argv=None):
     ap.add_argument('--resume', action='store_true', help='续跑（读 approval-summary 决定是否越过人审点）')
     ap.add_argument('--approve-by', default='', help='记录人审点批准：qq#N / ide（由用户发话后填入，driver 不代填）')
     ap.add_argument('--approve-quote', default='', help='用户批准原话（--approve-by=ide 时必填）')
+    ap.add_argument('--approve-only', action='store_true', help='只登记批准不推进节点（续跑另起一次 --resume）')
     ap.add_argument('--state-apply', default='')
     ap.add_argument('--engine-root', default='')
     args = ap.parse_args(argv)
@@ -643,6 +644,9 @@ def main(argv=None):
         write_json(store, cur)
         events.emit('approval_recorded', by=args.approve_by, quote=args.approve_quote,
                     store=str(store))
+        if args.approve_only:
+            print('[g4] 批准已登记: by=%s store=%s（未推进节点）' % (args.approve_by, store))
+            return 0
 
     task_summary, dependency_summary = collect_task_context(root, iid)
     ctx = {
