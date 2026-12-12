@@ -8,8 +8,9 @@
 
 - **4.1–4.4 达成**：`tools/gate/g4/g4-driver.py` 实现 `resume → pack → worker → assert → step-complete → checkpoint → next`、
   事件流、人审点 STOP + A6 20 字段审批摘要、独立 judge、`--from` 断点续跑；夹具实测 STOP/续跑/通过链/judge 全部按设计工作。
-- **4.5 未达成**：真跑在**第一个业务节点** `04/step-1-task-list` 失败——worker 运行 **1270 s** 后输出的是工具调用轨迹
-  （非 JSON），分类 `worker-no-json-in-answer`，且**零产物落盘**。`segment-runs.csv` 追加 `fail` 行。
+- **4.5 部分达成**：真跑 `G4-2026-12-12-003` 在首个业务节点失败（worker 1270 s 输出工具轨迹、零产物）；
+  **方案 A（收紧约束）后 `-004` 成功**：worker 自动产出 3 份 04 产物、全部断言通过，并按设计 **STOP 在人审点**
+  `04/step-1-6-user-confirm`（rc=10）。门后 04 与 05 段待批准续跑。
 - **根因判定**：不是 `runner.js` 通道问题（P0 spike 6/6 通过），而是**生产层契约不成立**——当前默认模型
   （`crowllm/step-5-preview:free`）在长任务上不遵守「只输出 JSON」的强约束，且单节点耗时 21 min 量级。
 - **回写口径**：验证窗内改了 2 次 `tools/gate/g4`（解码崩溃 / 阶段取值）⇒ 如实记 `engine_patch=true`，
@@ -23,7 +24,7 @@
 | 4.2 | `04/step-1-6` 自动 STOP + A6 摘要 | **达成** | `runs/T1-dry/approval-summary.json`（20 必填 + 3 扩展字段）、`intervention-request.json`、`.md` |
 | 4.3 | 独立 judge（只收 pack/rubric，输出 JSON） | **达成** | `runs/T12-judge/judge/05-step-3-execute.json`：`class=ok`、`verdict=fail/67`（与生产者不同进程、cwd 隔离） |
 | 4.4 | `resume --from` 断点续跑 | **达成** | `runs/T4-resume`（越过人审点续跑）、`runs/T5-from`（`--from 05/step-3-execute`） |
-| 4.5 | 1 次 `04→05`，介入仅 `scheduled_gate` | **未达成** | `runs/G4-2026-12-12-003`：STOP 在首个业务节点，`worker-no-json-in-answer` |
+| 4.5 | 1 次 `04→05`，介入仅 `scheduled_gate` | **部分达成** | `runs/G4-2026-12-12-004`：3 个真实 04 节点自动产出并通过断言，**按设计 STOP 在 `04/step-1-6`**（rc=10）；门后 04 与 05 段待批准后续跑 |
 
 ## 二、真跑三次尝试（如实记录）
 
@@ -32,6 +33,7 @@
 | 1 | `G4-2026-12-12-001` | 15m13s 崩 | `taskkill` 输出 GBK 被严格 utf-8 解码 ⇒ `UnicodeDecodeError`（工具缺陷，非样本问题） |
 | 2 | `G4-2026-12-12-002` | 1s 停 | `resume` 载荷键名是 `phase` 而我读 `current_phase` ⇒ 每节点误走阶段边界 |
 | 3 | `G4-2026-12-12-003` | 21m23s 停 | worker 1270 s 输出工具轨迹不成 JSON ⇒ `worker-no-json-in-answer`；零产物 |
+| 4 | `G4-2026-12-12-004` | **43m12s，STOP 在人审点** | **收紧约束后有效**：worker 依次产出 `04-开发任务清单.md`（10.9 KB）/ 审查 / 交叉审查，3 节点全过断言 → `STOP@04/step-1-6-user-confirm(scheduled_gate)`，rc=10 |
 
 > 1/2 两次在「无产物、无 state 变更」时即中止，故不计入区段尝试；3 为正式验证窗（HEAD `c8199a9`）。
 
