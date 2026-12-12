@@ -341,7 +341,7 @@ def extract_json(text):
         return None
 
 
-def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec):
+def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model=''):
     """spawn 一个非交互子 Agent；返回分类结果。
 
     ★ 2026-12-11 实测修正：原来用「日志 fd 直写 + exit 后读文件」会偶发读到不完整末尾
@@ -350,7 +350,10 @@ def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec):
     """
     pathlib.Path(cwd).mkdir(parents=True, exist_ok=True)
     pathlib.Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-    cmd = [claude_exe, '-p', '--output-format', 'json', '--permission-mode', 'acceptEdits', prompt]
+    cmd = [claude_exe, '-p', '--output-format', 'json', '--permission-mode', 'acceptEdits']
+    if model:
+        cmd += ['--model', model]
+    cmd.append(prompt)
     started = datetime.datetime.now()
     try:
         proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE,
@@ -443,10 +446,13 @@ def worker_prompt(pack_path, pack):
         lines.append('主产物路径（按项目根解析，{iteration_id}=%s）：%s' % (
             pack['iteration_id'], pack['artifact_hint']))
     lines += [
-        '效率约束：先读 pack 与主产物的兄弟样本（同类已有文档/页面），**不要全仓探索**；直接落产物。',
+        '硬约束（违反即判失败，driver 会核文件时间戳与数量）：',
+        '  1) 本轮**只允许创建/修改 1 个文件**：上面那个主产物；其余文件一律只读。',
+        '  2) 最多读 3 个参考文件（同类已有产物），**禁止全仓检索/遍历**；读完立刻动笔。',
+        '  3) 先写文件、再输出 JSON；不要边想边输出。',
         '目标：让 pack.exit_criteria 全部满足（判据由 driver 机械断言，不看你自述）。',
-        '允许在该项目根内读写业务文件、运行构建/测试命令；禁止改 state.yaml/ACTIVE、禁止版本库提交。',
-        '完成后只输出一个 JSON（不要 markdown 代码块、不要解释）：',
+        '禁止改 state.yaml/ACTIVE、禁止版本库提交、禁止跑构建（构建另有节点）。',
+        '完成后**只输出一个 JSON**（不要 markdown 代码块、不要解释、不要工具调用记录）：',
         '{"node_ref":"%s","done":true,"artifacts":["<相对路径>"],"commands":["<命令>"],"notes":"<≤300字>"}' % pack['node_ref'],
     ]
     return '\n'.join(lines)
@@ -560,6 +566,7 @@ def main(argv=None):
     ap.add_argument('--max-nodes', type=int, default=0)
     ap.add_argument('--worker', choices=['none', 'real'], default='none')
     ap.add_argument('--worker-engine', default='', help='worker 可执行文件（默认探测 claude.exe）')
+    ap.add_argument('--worker-model', default='', help='透传给 claude -p --model（留空=CLI 默认）')
     ap.add_argument('--worker-timeout-sec', type=int, default=1800,
                     help='单节点 worker 上限（实测：业务节点 13-15min 量级，900s 偏紧）')
     ap.add_argument('--judge-nodes', default='')
@@ -786,7 +793,7 @@ def main(argv=None):
             pack_path, pack = build_pack(ctx, ref, view, 'real')
             log_path = out_dir / 'logs' / (ref.replace('/', '-') + '.log')
             res = spawn_agent(claude_exe, worker_prompt(pack_path, pack), str(root),
-                              log_path, args.worker_timeout_sec)
+                              log_path, args.worker_timeout_sec, args.worker_model)
             events.emit('worker_done', ref=ref, **{k: v for k, v in res.items() if k != 'answer'})
             summary['workers'].append({'ref': ref, 'result': res.get('class'),
                                        'duration_ms': res.get('duration_ms'),
@@ -835,7 +842,7 @@ def main(argv=None):
             jrubric.write_text(read_text(rubric_path), encoding='utf-8')
             jres = spawn_agent(claude_exe, judge_prompt('pack.json', 'rubric.md'), str(judge_cwd),
                                out_dir / 'judge' / (ref.replace('/', '-') + '.log'),
-                               args.judge_timeout_sec)
+                               args.judge_timeout_sec, args.worker_model)
             verdict = jres.get('answer') if jres.get('class') == 'ok' else None
             write_json(out_dir / 'judge' / (ref.replace('/', '-') + '.json'),
                        {'at': now_minute(), 'ref': ref, 'spawn': {
