@@ -86,9 +86,12 @@ def run(argv, timeout=None, cwd=None):
 
 
 def kill_tree(pid):
+    # ★ 2026-12-12 实测：中文 Windows 的 taskkill 输出 GBK（首字节 0xb3），
+    #   text=True 且 PYTHONUTF8 生效时严格 utf-8 解码会抛 UnicodeDecodeError 把 driver 带崩
     try:
         subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, encoding='utf-8', errors='replace',
+                       timeout=30)
     except Exception:
         pass
 
@@ -250,8 +253,12 @@ def read_state_step_order(state_path):
     return ids
 
 
-def build_node_plan(state_ids, spec_index, phases):
-    """state 顺序优先；再补 node-spec 里 state 缺失的 ref。返回 (plan, gaps)。"""
+def build_node_plan(state_ids, spec_index, phases, cur_phase=''):
+    """state 顺序优先；再补 node-spec 里 state 缺失的 ref。返回 (plan, gaps)。
+
+    只在 **当前阶段** 记 `node-spec-not-in-state` 缺口：后续阶段的 step 必须
+    `phase-advance` 之后才能 `append-steps`（state-apply 硬校验），属协议正常态，不是缺口。
+    """
     plan, gaps, seen = [], [], set()
     for sid in state_ids:
         phase = spec_index.get(sid)
@@ -262,8 +269,9 @@ def build_node_plan(state_ids, spec_index, phases):
     for sid, phase in sorted(spec_index.items(), key=lambda kv: (kv[1], kv[0])):
         if phase in phases and sid not in seen:
             plan.append('%s/%s' % (phase, sid))
-            gaps.append({'ref': '%s/%s' % (phase, sid), 'kind': 'node-spec-not-in-state',
-                         'detail': 'node-spec 有定义但 state 无该 step（需 append-steps）'})
+            if not cur_phase or phase == cur_phase:
+                gaps.append({'ref': '%s/%s' % (phase, sid), 'kind': 'node-spec-not-in-state',
+                             'detail': 'node-spec 有定义但 state 无该 step（需 append-steps）'})
             seen.add(sid)
     return plan, gaps
 
@@ -378,6 +386,16 @@ def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec):
 
 
 # ── pack 构建 ──────────────────────────────────────────────────────────────
+def node_spec_artifact(engine_root, ref):
+    """从 node-spec 的 `artifact:` 行取主产物路径（缩小 worker 的探索面）。"""
+    phase, _, step_id = ref.partition('/')
+    p = pathlib.Path(engine_root).joinpath(*NODE_SPEC_ROOT) / phase / (step_id + '.yaml')
+    if not p.is_file():
+        return ''
+    m = re.search(r'^artifact:\s*"?([^"\n]+)"?\s*$', read_text(p), re.M)
+    return m.group(1).strip() if m else ''
+
+
 def build_pack(ctx, ref, view, mode):
     phase, step_id = ref.split('/', 1)
     pack = {
@@ -388,6 +406,7 @@ def build_pack(ctx, ref, view, mode):
         'step_id': step_id,
         'iteration_id': ctx['iteration_id'],
         'project_root': str(ctx['project_root']),
+        'artifact_hint': node_spec_artifact(ctx.get('engine_root', ''), ref),
         'exit_criteria': [
             {'id': c.get('id'), 'desc': c.get('desc'), 'tier': c.get('tier'),
              'result': c.get('result'), 'evidence': c.get('evidence')}
@@ -414,6 +433,12 @@ def worker_prompt(pack_path, pack):
         '你是 iteration-workflow M2b 的 headless worker，本次只完成一个节点：%s（迭代 %s）。' % (
             pack['node_ref'], pack['iteration_id']),
         '工作目录 = 项目根 %s。pack 在 %s（先读它）。' % (pack['project_root'], pack_path),
+    ]
+    if pack.get('artifact_hint'):
+        lines.append('主产物路径（按项目根解析，{iteration_id}=%s）：%s' % (
+            pack['iteration_id'], pack['artifact_hint']))
+    lines += [
+        '效率约束：先读 pack 与主产物的兄弟样本（同类已有文档/页面），**不要全仓探索**；直接落产物。',
         '目标：让 pack.exit_criteria 全部满足（判据由 driver 机械断言，不看你自述）。',
         '允许在该项目根内读写业务文件、运行构建/测试命令；禁止改 state.yaml/ACTIVE、禁止版本库提交。',
         '完成后只输出一个 JSON（不要 markdown 代码块、不要解释）：',
@@ -530,7 +555,8 @@ def main(argv=None):
     ap.add_argument('--max-nodes', type=int, default=0)
     ap.add_argument('--worker', choices=['none', 'real'], default='none')
     ap.add_argument('--worker-engine', default='', help='worker 可执行文件（默认探测 claude.exe）')
-    ap.add_argument('--worker-timeout-sec', type=int, default=900)
+    ap.add_argument('--worker-timeout-sec', type=int, default=1800,
+                    help='单节点 worker 上限（实测：业务节点 13-15min 量级，900s 偏紧）')
     ap.add_argument('--judge-nodes', default='')
     ap.add_argument('--judge-timeout-sec', type=int, default=300)
     ap.add_argument('--slow', action='store_true')
@@ -572,7 +598,8 @@ def main(argv=None):
     phases = tuple(p.strip() for p in args.phases.split(',') if p.strip())
     spec_index = index_node_specs(engine_root)
     state_ids = read_state_step_order(runtime_base / (iid + '.state.yaml'))
-    plan, plan_gaps = build_node_plan(state_ids, spec_index, phases)
+    plan, plan_gaps = build_node_plan(state_ids, spec_index, phases,
+                                      str(probe.get('current_phase') or ''))
     if args.from_ref:
         if args.from_ref not in plan:
             print('[g4] --from 不在计划内: %s' % args.from_ref)
@@ -610,6 +637,7 @@ def main(argv=None):
     ctx = {
         'run_id': run_id, 'iteration_id': iid, 'segment_id': '-'.join(phases),
         'project_root': root, 'skill_root': skill_root, 'out_dir': out_dir,
+        'engine_root': str(engine_root),
         'task_summary': task_summary, 'dependency_summary': dependency_summary,
         'added_files': [], 'risks': [
             'worker 在项目根内有写权限（acceptEdits）；越界写由 change-set 与 git/svn status 事后核',
@@ -636,6 +664,55 @@ def main(argv=None):
                                                            or args.judge_nodes) else ''
 
     for ref in plan:
+        node_phase = ref.split('/', 1)[0]
+        cur_phase = str(st.json_call('resume').get('current_phase') or '')
+        if node_phase and node_phase != cur_phase:
+            # ── 阶段边界：仅在本阶段无 pending 强制步骤时推进，且必须复用已有批准 ──
+            rp = st.json_call('resume')
+            pend = (rp.get('steps') or {}).get('pending_mandatory') or []
+            if pend:
+                summary['coverage_gaps'].append({'ref': ref, 'kind': 'phase-pending-steps',
+                                                 'detail': '仍有强制步骤：%s' % ', '.join(pend)})
+                summary['stopped_at'] = ref
+                rc = 3
+                break
+            approval = {}
+            for cand in (out_dir / 'approval-summary.json',
+                         runtime_base / args.run_root / 'approvals' / (iid + '.json')):
+                if cand.is_file():
+                    try:
+                        approval = json.loads(read_text(cand))
+                        break
+                    except Exception:
+                        approval = {}
+            by = str(approval.get('by') or '').strip()
+            if not by:
+                events.emit('stop', ref=ref, kind='no-approval-for-phase-advance')
+                summary['stopped_at'] = ref
+                summary['stop_kind'] = 'no-approval'
+                rc = 11
+                break
+            adv_rc, adv_out, adv_err = st.phase_advance(node_phase, by,
+                                                        str(approval.get('quote') or ''))
+            events.emit('phase_advance', to=node_phase, by=by, rc=adv_rc,
+                        out=(adv_out or '').strip()[:160])
+            if adv_rc != 0:
+                summary['failed'].append({'ref': ref, 'kind': 'phase-advance-failed',
+                                          'detail': ((adv_out or '') + (adv_err or ''))[:200]})
+                summary['stopped_at'] = ref
+                rc = 2
+                break
+            # 协议限制：下一阶段 step 只能在 advance 之后 append（state-apply 硬校验）
+            pend2 = (st.json_call('resume').get('steps') or {}).get('pending_mandatory') or []
+            if not pend2:
+                events.emit('stop', ref=ref, kind='phase-steps-missing')
+                summary['stopped_at'] = ref
+                summary['stop_kind'] = 'phase-steps-missing'
+                summary['coverage_gaps'].append(
+                    {'ref': ref, 'kind': 'phase-steps-missing',
+                     'detail': '已推进到 %s，但该阶段 phase_steps 未初始化；append-steps 后 --resume' % node_phase})
+                rc = 12
+                break
         step_id = ref.split('/', 1)[1]
         view = assert_view(st.assert_ref(ref, slow=args.slow))
         events.emit('node_assert', ref=ref, step_status=view['step_status'],
@@ -800,41 +877,7 @@ def main(argv=None):
                                  'pass': count_by(view['criteria'], 'pass'), 'fail': 0})
         events.emit('node_done', ref=ref)
 
-    # ── 区段收尾：04 全完成 ⇒ 用已有批准推进 to 05 ─────────────────────────
-    if rc == 0 and phases and phases[0] == '04' and '05' in phases:
-        probe2 = st.json_call('resume')
-        if str(probe2.get('current_phase')) == '04':
-            pending_m = (probe2.get('steps') or {}).get('pending_mandatory') or []
-            approval = {}
-            ap = out_dir / 'approval-summary.json'
-            store = runtime_base / args.run_root / 'approvals' / (iid + '.json')
-            for cand in (ap, store):
-                if cand.is_file():
-                    try:
-                        approval = json.loads(read_text(cand))
-                        break
-                    except Exception:
-                        approval = {}
-            by = str(approval.get('by') or '').strip()
-            quote = str(approval.get('quote') or '').strip()
-            if pending_m:
-                summary['coverage_gaps'].append({'ref': '-', 'kind': 'phase-04-pending-steps',
-                                                 'detail': '04 仍有强制步骤: %s' % ', '.join(pending_m)})
-            elif not by:
-                events.emit('stop', ref='-', kind='no-approval-for-phase-advance')
-                summary['stopped_at'] = 'phase-advance'
-                summary['stop_kind'] = 'no-approval'
-                rc = 11
-            else:
-                adv_rc, adv_out, adv_err = st.phase_advance('05', by, quote)
-                events.emit('phase_advance', to='05', by=by, rc=adv_rc,
-                            out=(adv_out or '').strip()[:160])
-                if adv_rc != 0:
-                    summary['failed'].append({'ref': '-', 'kind': 'phase-advance-failed',
-                                              'detail': ((adv_out or '') + (adv_err or ''))[:200]})
-                    rc = 2
-
-    # 区段完成只在「无 pending 强制步骤」时成立（否则只是本批节点跑完）
+    # 区段收尾：阶段推进已在主循环内联处理（阶段边界即节点边界），此处只判「是否真跑完」
     if rc == 0:
         probe3 = st.json_call('resume')
         pending_m3 = (probe3.get('steps') or {}).get('pending_mandatory') or []
