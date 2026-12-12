@@ -1,0 +1,29 @@
+{
+ "generated_at": "2026-12-11T08:53:55.116Z",
+ "verdict": {
+  "claude_exe": "C:\\nvm4w\\nodejs\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+  "runs_requested": 1,
+  "runs_ok": 0,
+  "timeout_sec": 2,
+  "class_histogram": {
+   "timeout": 1
+  },
+  "stable": false,
+  "conclusion": "不稳/证伪：0/1 成功，见 class_histogram"
+ },
+ "runs": [
+  {
+   "run": 1,
+   "session_id": "s-20261211-165352-809-6264-lfcgfp",
+   "pid": 15928,
+   "log_path": "D:\\sj-skills\\iteration-workflow-engine\\tools\\session-hub\\logs\\s-20261211-165352-809-6264-lfcgfp.log",
+   "started_at": "2026-12-11T08:53:52.807Z",
+   "duration_ms": 2308,
+   "exit_code": 1,
+   "timed_out": true,
+   "class": "timeout",
+   "answer": null,
+   "detail": "exceeded 2s"
+  }
+ ]
+}

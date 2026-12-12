@@ -1,0 +1,118 @@
+{
+ "generated_at": "2026-12-11T08:54:58.603Z",
+ "verdict": {
+  "claude_exe": "C:\\nvm4w\\nodejs\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+  "runs_requested": 3,
+  "runs_ok": 3,
+  "timeout_sec": 180,
+  "class_histogram": {
+   "ok": 3
+  },
+  "stable": true,
+  "conclusion": "可行：3/N 全部返回符合契约的结构化 JSON，且有超时与失败分类"
+ },
+ "runs": [
+  {
+   "run": 1,
+   "session_id": "s-20261211-165412-563-20140-m5akrd",
+   "pid": 22536,
+   "log_path": "D:\\sj-skills\\iteration-workflow-engine\\tools\\session-hub\\logs\\s-20261211-165412-563-20140-m5akrd.log",
+   "started_at": "2026-12-11T08:54:12.562Z",
+   "duration_ms": 18205,
+   "exit_code": 0,
+   "timed_out": false,
+   "class": "ok",
+   "answer": {
+    "node_id": "spike/step-read-pack",
+    "verdict": "pass",
+    "checks": [
+     {
+      "id": "A1",
+      "pass": true,
+      "reason": "pack_version 为字符串 \"1\"，非空，与 claim 一致"
+     },
+     {
+      "id": "A2",
+      "pass": true,
+      "reason": "assertions 数组含 A1/A2/A3 共 3 条，与 claim 一致"
+     },
+     {
+      "id": "A3",
+      "pass": true,
+      "reason": "node_id = \"spike/step-read-pack\"，以 spike/ 开头，与 claim 一致"
+     }
+    ]
+   },
+   "detail": "verdict=pass",
+   "cost_usd": 0.06542500000000001
+  },
+  {
+   "run": 2,
+   "session_id": "s-20261211-165430-775-20140-zl8m53",
+   "pid": 22724,
+   "log_path": "D:\\sj-skills\\iteration-workflow-engine\\tools\\session-hub\\logs\\s-20261211-165430-775-20140-zl8m53.log",
+   "started_at": "2026-12-11T08:54:30.774Z",
+   "duration_ms": 13269,
+   "exit_code": 0,
+   "timed_out": false,
+   "class": "ok",
+   "answer": {
+    "node_id": "spike/step-read-pack",
+    "verdict": "pass",
+    "checks": [
+     {
+      "id": "A1",
+      "pass": true,
+      "reason": "pack_version 为 \"1\"，是非空字符串，与 claim 一致"
+     },
+     {
+      "id": "A2",
+      "pass": true,
+      "reason": "assertions 数组实际含 3 条（A1/A2/A3），与 claim 一致"
+     },
+     {
+      "id": "A3",
+      "pass": true,
+      "reason": "node_id 为 \"spike/step-read-pack\"，以 spike/ 开头，与 claim 一致"
+     }
+    ]
+   },
+   "detail": "verdict=pass",
+   "cost_usd": 0.067425
+  },
+  {
+   "run": 3,
+   "session_id": "s-20261211-165444-53-20140-7ot91v",
+   "pid": 23220,
+   "log_path": "D:\\sj-skills\\iteration-workflow-engine\\tools\\session-hub\\logs\\s-20261211-165444-53-20140-7ot91v.log",
+   "started_at": "2026-12-11T08:54:44.052Z",
+   "duration_ms": 14550,
+   "exit_code": 0,
+   "timed_out": false,
+   "class": "ok",
+   "answer": {
+    "node_id": "spike/step-read-pack",
+    "verdict": "pass",
+    "checks": [
+     {
+      "id": "A1",
+      "pass": true,
+      "reason": "pack_version 为字符串 \"1\"，非空且为字符串类型"
+     },
+     {
+      "id": "A2",
+      "pass": true,
+      "reason": "assertions 数组实际含 3 条（A1/A2/A3），与长度 3 一致"
+     },
+     {
+      "id": "A3",
+      "pass": true,
+      "reason": "node_id = \"spike/step-read-pack\"，以 \"spike/\" 开头"
+     }
+    ]
+   },
+   "detail": "verdict=pass",
+   "cost_usd": 0.065795
+  }
+ ]
+}

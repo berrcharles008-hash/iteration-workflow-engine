@@ -1,0 +1,3 @@
+# spike 运行隔离目录：每次运行重建，不入库
+out/run-*/
+# 证据 JSON（out/spike-result*.json）保留入库，便于复跑对照

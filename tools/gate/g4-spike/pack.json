@@ -1,0 +1,13 @@
+{
+  "node_id": "spike/step-read-pack",
+  "phase": "04",
+  "step": "spike-read",
+  "pack_version": "1",
+  "task": "判定 assertions 三条断言是否成立",
+  "assertions": [
+    { "id": "A1", "claim": "pack_version 是非空字符串", "evidence": "pack_version = \"1\"" },
+    { "id": "A2", "claim": "assertions 数组长度等于 3", "evidence": "assertions 共 3 条：A1 / A2 / A3" },
+    { "id": "A3", "claim": "node_id 以 spike/ 开头", "evidence": "node_id = \"spike/step-read-pack\"" }
+  ],
+  "rubric": "逐条比对 claim 与 evidence：一致则 pass=true，不一致则 pass=false 并在 reason 写明差异。禁止改动本文件。"
+}
