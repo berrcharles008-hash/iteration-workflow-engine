@@ -77,7 +77,22 @@
 | 真跑证据 | 0003 `runtime/m2b-b4/runs/G4-2026-12-12-00{1,2,3}/` |
 | 回归 | CodeBuddy 110/110 ×2 · Codex 134/134 ×2（`--ide codex`）· state 115/116（T20c 既有）· 实例 116/116 · node-spec 22/0 · audit ERR 0 |
 
-## 七、变更记录
+## 七、续跑指令（下次会话直接照抄）
+
+人审点批准已登记（`by=ide`，2026-12-12，原话「批准，继续 04 门后 + 05」，store 在 0003 `runtime/m2b-b4/approvals/2026-12-12-001-…json`）。
+
+```bash
+# 1) 续跑 04 门后（team-code / 复杂度 / 代码审查），预计 45–60 min
+python tools/gate/g4/g4-driver.py --project-root "<0003>" \
+  --state-apply "<0003>/.codebuddy/skills/iteration-workflow/scripts/state-apply.py" \
+  --engine-root "D:/sj-skills/iteration-workflow-engine" \
+  --worker real --worker-timeout-sec 1800 --resume --run-id G4-2026-12-12-005
+# 2) 若停在 rc=12（phase-steps-missing）：先 append 05 的 9 个 step，再 --resume 继续 05
+python "<0003>/.codebuddy/skills/iteration-workflow/scripts/state-apply.py" append-steps \
+  --steps "step-0-baseline-05|M1 基线记录|pending|true;step-0-frontend-build|前端构建验证|pending|true;step-0-5|合规检查|pending|true;step-0-6-backend-sql-smoke|后端真库冒烟|pending|true;step-1-generate-cases|自动生成测试用例|pending|true;step-2-user-review|用户审核用例|pending|false;step-3-execute|自动执行用例|pending|true;step-3-5-real-link|真链路全页面矩阵|pending|true;step-4-output|生成测试报告|pending|true"
+```
+
+## 八、变更记录
 
 | 日期 | 变更 |
 |:--|:--|
