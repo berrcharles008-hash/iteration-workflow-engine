@@ -183,6 +183,11 @@ def assert_view(payload):
     }
 
 
+def state_phase(payload):
+    """从 state-apply 的 resume 载荷取当前阶段（键名是 `phase`，兼容 `current_phase`）。"""
+    return str((payload or {}).get('phase') or (payload or {}).get('current_phase') or '')
+
+
 def count_by(criteria, value):
     return len([c for c in criteria if str(c.get('result') or '') == value])
 
@@ -598,8 +603,7 @@ def main(argv=None):
     phases = tuple(p.strip() for p in args.phases.split(',') if p.strip())
     spec_index = index_node_specs(engine_root)
     state_ids = read_state_step_order(runtime_base / (iid + '.state.yaml'))
-    plan, plan_gaps = build_node_plan(state_ids, spec_index, phases,
-                                      str(probe.get('current_phase') or ''))
+    plan, plan_gaps = build_node_plan(state_ids, spec_index, phases, state_phase(probe))
     if args.from_ref:
         if args.from_ref not in plan:
             print('[g4] --from 不在计划内: %s' % args.from_ref)
@@ -665,7 +669,7 @@ def main(argv=None):
 
     for ref in plan:
         node_phase = ref.split('/', 1)[0]
-        cur_phase = str(st.json_call('resume').get('current_phase') or '')
+        cur_phase = state_phase(st.json_call('resume'))
         if node_phase and node_phase != cur_phase:
             # ── 阶段边界：仅在本阶段无 pending 强制步骤时推进，且必须复用已有批准 ──
             rp = st.json_call('resume')
