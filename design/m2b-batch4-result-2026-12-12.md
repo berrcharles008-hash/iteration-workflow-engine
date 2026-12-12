@@ -97,3 +97,94 @@ python "<0003>/.codebuddy/skills/iteration-workflow/scripts/state-apply.py" appe
 | 日期 | 变更 |
 |:--|:--|
 | 2026-12-12 | 建文件：4.1–4.4 达成 / 4.5 未达成；三次尝试与根因证据；下一步 A/B/C 待拍板 |
+| 2026-12-12（补） | 门后 04 改走方案 B 手工补码并闭合；B-1 定级与处置落档（§九、§十） |
+
+## 九、门后 04：方案 B 手工补码（装订结果）
+
+**背景**：`04/step-1-6` 批准后，B-1（worker 不输出契约 JSON）阻断门后 04，故放弃派 worker，改由 Agent 手工补码。
+本段与 headless 无关，**不改变 4.5 的判定**（4.5 验的是「无人值守」，手工补码恰恰不是无人值守）。
+
+| 项 | 结果 |
+|:--|:--|
+| 范围 | 10 个清单 ADDED 文件 **+ 1 个必需 MPA 入口 ts**（清单遗漏，见下） |
+| 落盘 | 11 / 11 全部落地（`front-end/ecic_critical_illness_center/`） |
+| 构建 | `npm run build` rc=0，产出 `dist/pages/cis/ecic_sync_execution_log_list.{html,js,css}` |
+| 类型 | `npx tsc --noEmit` 0 错误 |
+| 状态 | `step-1-6` / `step-3-team-code` / `step-7-code-review` 全部 `completed`（state v41 → v44，validate exit 0） |
+| 文档 | `04-开发任务清单.md`（16/16）、`04-代码审查报告.md`（结论改「通过」，含 `## 变更清单`）双 ERROR 0 |
+
+**新增的引擎侧认知（值得回流 04 模板）**：本工程 MPA 入口并非「加一个 html」即可，而是由
+`build/webpack.entry.js:27` 遍历 `src/entry` 生成——每个 `src/entry/cis/X.ts` 才产出 `./pages/cis/X`。
+取证：`public/pages/cis`（45 个 html）与 `src/entry/cis`（45 个 ts）严格一一对应（`comm` 双向差集为空）；
+只建 html 时 `entry.getEntry()` 不含该页 ⇒ 构建不出页、R-4「漏挂入口」必失败。
+
+⇒ **建议**：node-spec / 04 任务清单模板把「MPA 入口」定义为 **html + entry ts 成对**，否则任务清单会系统性少记 1 个文件。
+
+**顺带纠正 2 处契约偏差**（文档与后端不一致，按后端实测为准，未改已归档 03）：
+
+| 项 | 文档写法 | 后端实际 | 证据 |
+|:--|:--|:--|:--|
+| 查询时间下界 | `StartTime` | `BeginTime` | `Inf/Queries/SyncExecutionLogQuery.cs:30` |
+| 计划目标字段 | `TargetField` | `TargetFieldName` | `Inf/Dtos/SyncExecutionLogPlanDto.cs:29` |
+
+若按文档写 `StartTime`，ASP.NET 反序列化会**静默丢弃**该条件 ⇒ 时间筛选不生效且页面不报错。
+
+## 十、B-1 处置（缺陷定级）
+
+| 项 | 内容 |
+|:--|:--|
+| 现象 | Team 编码 worker 断言全过，但从不按 `output_contract` 输出 JSON；4 次重试复现（`worker-no-json-in-answer`） |
+| 定级 | **环境/模型层缺陷**，非引擎逻辑缺陷；`spike` 6/6 证明通道本身可用 |
+| 处置 | 本次迭代：**停止派 worker，改手工补码**（已在 §九 闭合）；引擎侧：保留 4.5「未达成」判定，不追认 |
+| 遗留 | 4.5 的判定条件（1 次 `04→05` 人工介入仅 `scheduled_gate`）**仍未取证**；批次 4 未达完成判据 |
+| 后续 | 按 §五 A/B/C 由用户拍板；A（换模型/收紧约束）与 B（拆子任务）均需重跑真链路 |
+
+> 口径声明：手工补码是**业务交付**的兜底，不是 4.5 的替代证据。二者不可混记。
+
+## 十一、B-1 处置：判据硬化（方案 B′ 前半，2026-12-12）
+
+**根因（取证）**：`step-3-team-code` 的 3 条判据只验 checkpoint manifest
+（`ec-checkpoint` / `ec-checkpoint-node` / `ec-lint`），**没有一条验代码文件是否存在**；
+而 manifest 的 `change_set` 实测是 `svn`，`added_files` 取自**整个工作副本**的 SVN 状态
+（005 的 manifest 里混入 2026-12-08-003 的后端文件）。同时 `worker_prompt` 硬约束
+「只允许创建/修改 1 个文件 = artifact_hint = manifest.json」。
+
+⇒ 三者叠加：worker 只写一份 manifest → 3 判据全过 → 磁盘 0 个代码文件（CR-1 假绿）。
+`005` 的 64 min 不收敛，是它试图真写代码却被「只准写 1 个文件」卡住的表现。
+
+**改动（3 处）**：
+
+| # | 文件 | 改动 |
+|:--:|:--|:--|
+| 1 | `scripts/check-added-files.py` | **新增**：解析任务清单 `| ADDED | `path` |` 行，逐个断言文件存在；基准目录自动探测（清单声明 → 命中最多目录） |
+| 2 | `scripts/state-apply.py` | `FAST_CMD_SCRIPTS` 增 `check-added-files.py`（cmd_zero 白名单） |
+| 3 | `engine/flow/node-spec/04/step-3-team-code.yaml` | 增 `ec-added-files` 判据（`cmd_zero`，fast 层），判据数 3 → 4 |
+
+**自测**：
+
+| 场景 | 结果 |
+|:--|:--|
+| 正向：0003 当前迭代 11 个文件全在 | `[PASS] 11 个 ADDED 路径全部存在` rc=0 |
+| 负向：临时样本 2 文件中缺 1 | `[FAIL] 1 个 ADDED 路径未落地：src/b.ts` rc=1 |
+| 部署面加载 | `resume --assert --ref 04/step-3-team-code` → `criteria_summary.total=4, pass=4`，`ec-added-files rc=0` |
+| 回归 | `run-state-tests.py` 115/116（`T20c` 为既有失败，与本次无关） |
+
+**未完成：真跑取证**。阻塞原因：0003 当前迭代的 11 个文件**已经由手工补码落地**，
+若此时 `step-reset` + 重跑，worker 只需写 manifest 就能让 `ec-added-files` 通过（文件是历史遗留），
+同时真写码则可能**覆盖**已交付的正确实现（含 `BeginTime` / `TargetFieldName` 纠偏）。
+⇒ **4.5 的真跑必须在「代码尚不存在」的干净样本上做**，不能在本迭代上重跑。
+
+**引擎改动记账**：本次 3 处改动 ⇒ `engine_patch=true`（已记入 `segment-runs.csv` 的
+`SR-G5-2026-12-12-001-3` 行）。
+
+**拍板（2026-12-12，用户选「选项 2」）**：不在本迭代补真跑，判据硬化即收口。
+
+| 项 | 结论 |
+|:--|:--|
+| 4.5 判定 | 维持**未达成**（不为手工补码追认；也不因判据已修而改判） |
+| 取证路径 | 改为**下个真实迭代自然取证**：`04/step-3-team-code` 每次都会执行 `ec-added-files`，无需专门造样本 |
+| B-1 | `blocker-rm B-1`（state v44 → v45），根因已修、本条作为「已定位并加固」关闭 |
+| 遗留 | 若下个迭代 `ec-added-files` 在 worker 模式下失败，即证明「模型在单文件约束下无法完成多文件节点」⇒ 届时直接转方案 B（拆节点），无需再讨论 A |
+
+
+

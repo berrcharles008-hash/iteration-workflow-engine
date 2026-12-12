@@ -27,6 +27,17 @@ exit_criteria:
     args:
       cmd: "python {engine}/scripts/doc_lint.py \"docs/iterations/{iteration_id}/04-开发任务清单.md\""
       timeout_s: 60
+  # ★ M2b 批次 4（2026-12-12 · B-1 处置）：补「代码文件是否真落地」硬判据。
+  #   原 3 条判据只验 checkpoint manifest（且 manifest 的 change_set=svn 取自整个工作副本），
+  #   worker 只写一份 manifest 即可全过 ⇒ 磁盘 0 个代码文件（CR-1 假绿）。
+  #   本条按任务清单登记的 `| ADDED | `path` |` 逐个断言存在，不依赖 manifest。
+  - id: ec-added-files
+    desc: 任务清单登记的 ADDED 路径全部真实落地（防 manifest 假绿）
+    check: cmd_zero
+    tier: fast
+    args:
+      cmd: "python {engine}/scripts/check-added-files.py \"docs/iterations/{iteration_id}/04-开发任务清单.md\""
+      timeout_s: 60
 pack_inputs:
   - path: "docs/iterations/{iteration_id}/04-开发任务清单.md"
     anchor: "阶段三：前端"

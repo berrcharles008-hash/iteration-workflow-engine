@@ -13,7 +13,7 @@
 | 1 | 工具债清算 | 无 | 2–3 人日 | **完成**（2026-12-11） |
 | 2 | Gate 4 SQL 面 | 批次 1 | 4–6 人日 | **完成（conditionally-go，2026-12-11）**：2.1/2.2/2.3/2.4 全落地；SQL 面首次真跑全 pass，但因窗口内修慢命令白名单记 `engine_patch=true` |
 | 3 | 全量裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | **完成**（2026-12-11）：Q1–Q6 已批准；范围 = A（04→05）；增量预算 12 人日 P50（推荐包 10.0 / P80 13.5） |
-| 4 | 最小 headless driver | 批次 3 裁定 | 9–12 人日（P50 9.0 / P80 12.0，已重估） | **部分完成（2026-12-12）**：4.1–4.4 达成、4.5 未达成（worker 输出契约不成立）；`design/m2b-batch4-result-2026-12-12.md` |
+| 4 | 最小 headless driver | 批次 3 裁定 | 9–12 人日（P50 9.0 / P80 12.0，已重估） | **部分完成（2026-12-12）**：4.1–4.4 达成、4.5 未达成（worker 输出契约不成立）；门后 04 已按方案 B 手工补码闭合（11/11 文件、构建+类型双绿），但不构成 4.5 证据；`design/m2b-batch4-result-2026-12-12.md` |
 
 ## 批次 1：工具债清算
 
@@ -68,7 +68,7 @@
 | 4.2 | 人审点 STOP + 审批摘要 | `04/step-1-6` 自动 STOP，摘要字段完整 | **达成（2026-12-12）**：`runs/T1-dry/approval-summary.json`（A6 20 必填 + `decided_at/by/quote`）、`intervention-request.json`、`approval-summary.md`；`--approve-by/--approve-quote` 建档（不代填） | 达成 |
 | 4.3 | 独立 judge 上下文机制化 | judge 独立 spawn，仅收 pack/rubric，输出 JSON | **达成（2026-12-12）**：`runs/T12-judge/judge/05-step-3-execute.json` = `class=ok` / `verdict=fail,score=67`；judge cwd 隔离 + 入参只拷 pack/rubric | 达成 |
 | 4.4 | `resume --from` 断点续跑 | 中断后从任意 node 续跑成功 | **达成（2026-12-12）**：`runs/T4-resume`（越过人审点）、`runs/T5-from`（`--from 05/step-3-execute` 起跑） | 达成 |
-| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | **未达成（2026-12-12）**：`runs/G4-2026-12-12-003` STOP 在首个业务节点 `04/step-1-task-list`——worker 1270 s 输出工具轨迹、非 JSON（`worker-no-json-in-answer`）、零产物；`segment-runs.csv` 记 `fail` | 未达成 |
+| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | **未达成（2026-12-12）**：`runs/G4-2026-12-12-003` STOP 在首个业务节点 `04/step-1-task-list`——worker 1270 s 输出工具轨迹、非 JSON（`worker-no-json-in-answer`）、零产物；`segment-runs.csv` 记 `fail`。**门后 04 已改方案 B 手工补码闭合（11/11 文件、构建+类型双绿、step-1-6/step-3/step-7 已推进），但手工补码不是无人值守证据，故本行维持「未达成」** | 未达成 |
 
 **批次完成判据**：4.1–4.5 全完成，且 1 次无人值守跑通。**当前 4.1–4.4 完成、4.5 未完成 ⇒ 批次未达完成判据。**
 **证伪条件**：`session-hub/runner.js` 无法非交互稳定跑子 Agent ⇒ 退回「人机协作 + 断言编排」，批次 4 取消。
@@ -85,6 +85,9 @@
 | 2026-12-11 | **批次 2 收口**：2.3（样本 `2026-12-08-004` 一次 `04→05`，`G4-FINAL` 20 节点 / 64 判据 / gaps=0）+ 2.4（SQL 三节点全 completed、三段配对）完成，结果 **conditionally-go**——窗口内修 `SLOW_CMD_PREFIX`（加 python，`0b0dd51`）⇒ `engine_patch=true`；结果文档 `design/m2b-gate4-result-2026-12-11.md`；`SR-G4-2026-12-08-004-1` 入 `segment-runs.csv` |
 | 2026-12-11 | **批次 3 收口**：3.1 范围（Q1=A）+ 3.2 估时（批次 4 重估 P50 9.0 / P80 12.0；推荐包 10.0 / 13.5；已花 41.08 重算 30.08–44.08）+ 3.3 批准（IDE 16:19，Q1–Q6 全按建议）；决策文档 `design/m2b-full-scope-decision-2026-12-11.md`；批次 4 转「已批准、未开工」 |
 | 2026-12-12 | **批次 4 部分收口**：P0 spike 可行（6/6，`tools/gate/g4-spike`）；4.1–4.4 落地并夹具验证（`tools/gate/g4/g4-driver.py`，含 STOP/审批摘要/独立 judge/`--from`）；4.5 **未达成**——真跑停在首个业务节点（worker 1270s 输出非 JSON、零产物）⇒ 记 `engine_patch=true`（窗内 2 次工具修复）、`current_streak` 归零；结果文档 `design/m2b-batch4-result-2026-12-12.md`，下一步 A/B/C 待拍板 |
+| 2026-12-12（补） | **门后 04 方案 B 补 Exit**：B-1 定级为环境/模型层缺陷（非引擎缺陷，spike 6/6 已证通道可用）；停派 worker，Agent 手工补码 11/11 文件（10 清单 + 1 必需 MPA 入口 ts），`npm run build` rc=0、`tsc --noEmit` 0 错误、`step-1-6`/`step-3-team-code`/`step-7-code-review` 已推进（state v44）；4.5 维持「未达成」（手工补码不构成无人值守证据）。新增认知：MPA 入口 = html + `src/entry/cis/*.ts` 成对，否则页面不进打包（`build/webpack.entry.js:27`） |
+| 2026-12-12（补 2） | **B-1 判据硬化（方案 B′ 前半）**：查实 team-code 的 3 条判据只验 manifest（且 manifest 的 `change_set=svn` 取自整个工作副本），叠加 `worker_prompt`「只准写 1 个文件」⇒ 写一份 manifest 即可全过 = CR-1 假绿根因。新增 `scripts/check-added-files.py`（按任务清单 ADDED 行逐个 `file_exists`，基准目录自动探测）+ 白名单 + node-spec 增 `ec-added-files` 判据（3→4）。自测：正向 rc=0、负向 rc=1、部署面 4 判据全 pass；回归 115/116（T20c 既有）。**真跑未做**：本迭代 11 文件已由手工补码落地，重跑要么假绿要么覆盖已交付实现 ⇒ 4.5 须在干净样本上验 |
+| 2026-12-12（补 3） | **B-1 关闭（选项 2）**：用户拍板不在本迭代补真跑——判据硬化已生效，4.5 改为**下个真实迭代自然取证**（每次 `step-3-team-code` 都会执行 `ec-added-files`，无需专门造样本）；4.5 维持「未达成」不改判；`blocker-rm B-1`（state v44→v45）。遗留判据：若下个迭代该判据在 worker 模式下失败 ⇒ 证明单文件约束无法承载多文件节点，直接转方案 B（拆节点） |
 
 ---
 

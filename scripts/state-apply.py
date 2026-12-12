@@ -817,6 +817,8 @@ FAST_CMD_SCRIPTS = (
     'check-csproj-include.py',
     # Gate 3（2026-12-08）：证据 JSON 取值断言（#100 两段式 / 写库回滚证据）
     'check-evidence.py',
+    # M2b 批次 4（2026-12-12 · B-1）：任务清单 ADDED 路径落地断言（防 team-code manifest 假绿）
+    'check-added-files.py',
 )
 RESUME_FLAGS = ('--json', '--assert', '--pack', '--slow', '--max-lines', '--ref')
 

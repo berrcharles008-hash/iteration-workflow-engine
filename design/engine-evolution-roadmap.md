@@ -298,8 +298,21 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 **批次 4 实测（2026-12-12）**：通道**未证伪**——spike 读 pack → 返回契约 JSON 6/6 稳定、超时与 7 类失败分类可用；
 4.1–4.4 已落地（`tools/gate/g4/g4-driver.py`）。但真跑停在首个业务节点：worker 1270 s 输出工具调用轨迹而非 JSON、
 零产物 ⇒ **4.5 未达成**，`segment-runs.csv` 记 `fail`、`engine_patch=true`（窗内 2 次工具修复）。
+**门后 04 处置（2026-12-12 补）**：B-1 定级为环境/模型层缺陷（非引擎缺陷），停止派 worker，改 Agent 手工补码——
+11/11 文件落盘（10 个清单文件 + 1 个必需 MPA 入口 ts）、`npm run build` rc=0、`tsc --noEmit` 0 错误，业务侧 04 已闭合；
+但**手工补码不是无人值守证据，4.5 维持「未达成」**，批次 4 仍未达完成判据。
 结论：headless 的瓶颈不在 spawn 通道，而在**模型对长任务输出契约的遵守度 + 节点粒度**；
 处置 A（换模型/收紧约束重跑）/ B（拆子任务）/ C（降级为人机协作）见 `design/m2b-batch4-result-2026-12-12.md` §五。
+衍生改进项：MPA 入口须按 **html + `src/entry/cis/*.ts` 成对**登记（`build/webpack.entry.js:27` 只扫 `src/entry`）。
+
+**B-1 判据硬化（2026-12-12 补 2）**：查明 `04/step-3-team-code` 的 3 条判据只验 checkpoint manifest，
+且 manifest 的 `change_set=svn` 取自整个工作副本 ⇒ 与 `worker_prompt`「只准写 1 个文件」叠加，
+写一份 manifest 即可全过（CR-1 假绿根因）。已新增 `ec-added-files` 判据（按任务清单 ADDED 行逐个
+`file_exists`，脚本 `scripts/check-added-files.py`，正负自测通过、回归 115/116 与基线一致）。
+**4.5 真跑仍待干净样本**：本迭代 11 文件已手工落地，重跑无法证伪 worker 能力。
+**拍板（2026-12-12，选项 2）**：本迭代不补真跑，4.5 维持「未达成」；改由**下个真实迭代自然取证**
+（`ec-added-files` 每次都会执行）。若下个迭代该判据在 worker 模式下失败 ⇒ 直接转方案 B（拆节点）。
+`B-1` 已 `blocker-rm` 关闭（根因已定位并加固）。
 
 ---
 
