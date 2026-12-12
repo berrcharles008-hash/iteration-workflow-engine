@@ -287,13 +287,19 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | 1 | 工具债：`#104` checkpoint 路径 + 新文件假绿、`#105` N/A 跳过 slow、`#110` append-steps 校验 mandatory、证据层口径入 Gate 模板 | 无 | 2–3 人日 | **完成（2026-12-11）**：1.1–1.6 全落地，A6=0 |
 | 2 | Gate 4 SQL 面：3 个 SQL node-spec + SQL 样本 + 红线 S-1..S-4 | 批次 1 | 4–6 人日 | **完成（conditionally-go，2026-12-11）**：2.1/2.2/2.3/2.4 全落地；SQL 面首次真跑全 pass，窗口内 1 次 engine patch |
 | 3 | 全量范围裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | **完成（2026-12-11）**：Q1–Q6 批准，范围 A，增量预算 12 人日 P50 |
-| 4 | 最小 headless driver：复用 `tools/session-hub/runner.js` + `tools/gate/g1/g1-driver.py`，只打通 04→05 自动推进 + 1 个人审点 STOP + 审批摘要 | 批次 3 裁定 | 9–12（P50 9.0 / P80 12.0；12-03 草案 12–18 已重估） | **已批准，未开工** |
+| 4 | 最小 headless driver：复用 `tools/session-hub/runner.js` + `tools/gate/g1/g1-driver.py`，只打通 04→05 自动推进 + 1 个人审点 STOP + 审批摘要 | 批次 3 裁定 | 9–12（P50 9.0 / P80 12.0；12-03 草案 12–18 已重估） | **部分完成（2026-12-12）**：4.1–4.4 达成（`tools/gate/g4/g4-driver.py`）；4.5 未达成（worker 输出契约不成立） |
 
 > 事项级进度、完成判据与证据见唯一台账 [`m2b-batch-tracker.md`](m2b-batch-tracker.md)。
 
 **01→03 排除理由（2026-12-11 拍板）**：4 个用户确认均在区段内部（01/`step-4`、02/`step-2`、02/`step-5`、03/`step-6`），与「人只在区段边界出现」结构性冲突；01/02 的 node-spec 覆盖为 0（03 仅 1 个），补约 20 个估 P50 12–18。**证伪/重启条件**：若 M2b 全量目标改为「七阶段一次不搬状态」，重新评估本项，工期翻倍。
 
 **headless driver 口径（2026-12-11 拍板）**：当前 3 次 clean 为「人驱动 + 断言编排」，`g1-driver.py` 明确「不执行业务步骤、不写 state」；「可脱手」要名副其实需批次 4。**证伪条件**：若 `tools/session-hub/runner.js` 无法在非交互模式稳定跑子 Agent，退回「人机协作 + 断言编排」并重定义 M2b 结论。
+
+**批次 4 实测（2026-12-12）**：通道**未证伪**——spike 读 pack → 返回契约 JSON 6/6 稳定、超时与 7 类失败分类可用；
+4.1–4.4 已落地（`tools/gate/g4/g4-driver.py`）。但真跑停在首个业务节点：worker 1270 s 输出工具调用轨迹而非 JSON、
+零产物 ⇒ **4.5 未达成**，`segment-runs.csv` 记 `fail`、`engine_patch=true`（窗内 2 次工具修复）。
+结论：headless 的瓶颈不在 spawn 通道，而在**模型对长任务输出契约的遵守度 + 节点粒度**；
+处置 A（换模型/收紧约束重跑）/ B（拆子任务）/ C（降级为人机协作）见 `design/m2b-batch4-result-2026-12-12.md` §五。
 
 ---
 

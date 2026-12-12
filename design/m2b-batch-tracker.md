@@ -13,7 +13,7 @@
 | 1 | 工具债清算 | 无 | 2–3 人日 | **完成**（2026-12-11） |
 | 2 | Gate 4 SQL 面 | 批次 1 | 4–6 人日 | **完成（conditionally-go，2026-12-11）**：2.1/2.2/2.3/2.4 全落地；SQL 面首次真跑全 pass，但因窗口内修慢命令白名单记 `engine_patch=true` |
 | 3 | 全量裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | **完成**（2026-12-11）：Q1–Q6 已批准；范围 = A（04→05）；增量预算 12 人日 P50（推荐包 10.0 / P80 13.5） |
-| 4 | 最小 headless driver | 批次 3 裁定 | 9–12 人日（P50 9.0 / P80 12.0，已重估） | **已批准（2026-12-11），未开工** |
+| 4 | 最小 headless driver | 批次 3 裁定 | 9–12 人日（P50 9.0 / P80 12.0，已重估） | **部分完成（2026-12-12）**：4.1–4.4 达成、4.5 未达成（worker 输出契约不成立）；`design/m2b-batch4-result-2026-12-12.md` |
 
 ## 批次 1：工具债清算
 
@@ -64,14 +64,16 @@
 
 | # | 事项 | 完成判据 | 证据 | 状态 |
 |:--|:--|:--|:--|:--|
-| 4.1 | driver 骨架：`resume` → pack → worker → assert → `step-complete` → checkpoint → next | 单区段自动推进 | 代码 + 运行日志 | 未开工 |
-| 4.2 | 人审点 STOP + 审批摘要 | `04/step-1-6` 自动 STOP，摘要字段完整 | 审批摘要 JSON | 未开工 |
-| 4.3 | 独立 judge 上下文机制化 | judge 独立 spawn，仅收 pack/rubric，输出 JSON | judge 证据 | 未开工 |
-| 4.4 | `resume --from` 断点续跑 | 中断后从任意 node 续跑成功 | 续跑日志 | 未开工 |
-| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | `segment-runs.csv` / `interventions.csv` | 未开工 |
+| 4.1 | driver 骨架：`resume` → pack → worker → assert → `step-complete` → checkpoint → next | 单区段自动推进 | **达成（2026-12-12）**：`tools/gate/g4/g4-driver.py`（HEAD `c8199a9`）；夹具 `T5/T14` 走通 assert→step-complete→checkpoint→node_done；`events.jsonl` 覆盖 run_start/node_assert/node_start/worker_done/node_skip/step_complete/checkpoint/node_done/stop/phase_advance/segment_complete/approval_recorded/judge_done | 达成 |
+| 4.2 | 人审点 STOP + 审批摘要 | `04/step-1-6` 自动 STOP，摘要字段完整 | **达成（2026-12-12）**：`runs/T1-dry/approval-summary.json`（A6 20 必填 + `decided_at/by/quote`）、`intervention-request.json`、`approval-summary.md`；`--approve-by/--approve-quote` 建档（不代填） | 达成 |
+| 4.3 | 独立 judge 上下文机制化 | judge 独立 spawn，仅收 pack/rubric，输出 JSON | **达成（2026-12-12）**：`runs/T12-judge/judge/05-step-3-execute.json` = `class=ok` / `verdict=fail,score=67`；judge cwd 隔离 + 入参只拷 pack/rubric | 达成 |
+| 4.4 | `resume --from` 断点续跑 | 中断后从任意 node 续跑成功 | **达成（2026-12-12）**：`runs/T4-resume`（越过人审点）、`runs/T5-from`（`--from 05/step-3-execute` 起跑） | 达成 |
+| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | **未达成（2026-12-12）**：`runs/G4-2026-12-12-003` STOP 在首个业务节点 `04/step-1-task-list`——worker 1270 s 输出工具轨迹、非 JSON（`worker-no-json-in-answer`）、零产物；`segment-runs.csv` 记 `fail` | 未达成 |
 
-**批次完成判据**：4.1–4.5 全完成，且 1 次无人值守跑通。
+**批次完成判据**：4.1–4.5 全完成，且 1 次无人值守跑通。**当前 4.1–4.4 完成、4.5 未完成 ⇒ 批次未达完成判据。**
 **证伪条件**：`session-hub/runner.js` 无法非交互稳定跑子 Agent ⇒ 退回「人机协作 + 断言编排」，批次 4 取消。
+> 2026-12-12 实测补充：runner 通道**未证伪**（spike 6/6）；不达标的是**生产层契约**——默认模型在业务节点上
+> 输出工具轨迹而非 JSON、单节点 21 min 未收敛。处置见 `design/m2b-batch4-result-2026-12-12.md` §五 A/B/C。
 
 ## 变更记录
 
@@ -82,6 +84,7 @@
 | 2026-12-11 | `#111` union-mode 回流完成（A6 **4 → 0**）；批次 2 开工，2.1（3 个 SQL node-spec + 校验器）/ 2.2（Gate 4 任务书草案）完成；2.3/2.4 仍未立项 |
 | 2026-12-11 | **批次 2 收口**：2.3（样本 `2026-12-08-004` 一次 `04→05`，`G4-FINAL` 20 节点 / 64 判据 / gaps=0）+ 2.4（SQL 三节点全 completed、三段配对）完成，结果 **conditionally-go**——窗口内修 `SLOW_CMD_PREFIX`（加 python，`0b0dd51`）⇒ `engine_patch=true`；结果文档 `design/m2b-gate4-result-2026-12-11.md`；`SR-G4-2026-12-08-004-1` 入 `segment-runs.csv` |
 | 2026-12-11 | **批次 3 收口**：3.1 范围（Q1=A）+ 3.2 估时（批次 4 重估 P50 9.0 / P80 12.0；推荐包 10.0 / 13.5；已花 41.08 重算 30.08–44.08）+ 3.3 批准（IDE 16:19，Q1–Q6 全按建议）；决策文档 `design/m2b-full-scope-decision-2026-12-11.md`；批次 4 转「已批准、未开工」 |
+| 2026-12-12 | **批次 4 部分收口**：P0 spike 可行（6/6，`tools/gate/g4-spike`）；4.1–4.4 落地并夹具验证（`tools/gate/g4/g4-driver.py`，含 STOP/审批摘要/独立 judge/`--from`）；4.5 **未达成**——真跑停在首个业务节点（worker 1270s 输出非 JSON、零产物）⇒ 记 `engine_patch=true`（窗内 2 次工具修复）、`current_streak` 归零；结果文档 `design/m2b-batch4-result-2026-12-12.md`，下一步 A/B/C 待拍板 |
 
 ---
 
