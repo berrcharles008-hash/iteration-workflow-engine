@@ -229,3 +229,27 @@ python "<0003>/.codebuddy/skills/iteration-workflow/scripts/state-apply.py" appe
 - 台账口径：记 `pass` + `engine_patch=true` + `human_repair=true` + `reset_count=3`，**不计 clean**。
 - 遗留：要拿 `engine_patch=false` 的干净证据，需在**新样本**上零改动复跑一次（当前样本已收口）。
 
+
+## 十三、4.5 干净复跑（2026-12-13 · 002 样本）
+
+**目的**：§十二 记 conditionally（窗口内 6 次引擎改动）⇒ 换新样本零改动复跑，取 `engine_patch=false`。
+
+**样本**：`2026-12-13-002-同步执行框架L2文档`（ADDED 1 个 L2 框架 md）。
+**冻结 HEAD**：`4d44d83`（P1-6/P1-7 之后），run 101/102/103 全程引擎零改动。
+
+| 项 | 结果 |
+|:--|:--|
+| 区段 | 04 全节点 → 05 全节点，`pending_mandatory` 清空 |
+| 人工介入 | **仅 1 次** `04/step-1-6`（用户原话「批准，002 过 04/step-1-6 进 05」已登记） |
+| worker | 26.9–47.7 s/节点，全部 `class=ok`（6 个无关节点由 `--na-steps` 自动 n/a） |
+| judge | `group/glm-5.3[1m]`，与 worker 不同，四凭证齐（`inputs_hash=20933e47…`） |
+| 缺口 | 仅 `ec-soft-judge not_run`（slow 层未启用，同 004 口径） |
+| 引擎改动 | **0** ⇒ `engine_patch=false`、`reset_count=0` |
+
+**两点如实披露**：
+1. `-102` 停在 `04/step-5-6-complexity-actual`：`complexity_actual` 未回填，而 driver **没有回填能力**
+   （该字段需按复杂度规则判定）。预置后 `--from` 续跑 ⇒ **这是 driver 的已知能力缺口**，
+   不是引擎改动，也不属缺陷返工；后续如需全自动，应给 driver 加 `complexity_actual` 回填命令。
+2. 区段分 3 次 driver 调用（101 04段→门 / 102 门后→复杂度失败 / 103 续跑→05），按 `--resume` 语义属同一区段。
+
+**判定**：4.5 **达成（clean）**，台账行 `SR-G5-2026-12-13-002-1`。

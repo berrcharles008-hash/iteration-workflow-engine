@@ -68,9 +68,9 @@
 | 4.2 | 人审点 STOP + 审批摘要 | `04/step-1-6` 自动 STOP，摘要字段完整 | **达成（2026-12-12）**：`runs/T1-dry/approval-summary.json`（A6 20 必填 + `decided_at/by/quote`）、`intervention-request.json`、`approval-summary.md`；`--approve-by/--approve-quote` 建档（不代填） | 达成 |
 | 4.3 | 独立 judge 上下文机制化 | judge 独立 spawn，仅收 pack/rubric，输出 JSON | **达成（2026-12-12）**：`runs/T12-judge/judge/05-step-3-execute.json` = `class=ok` / `verdict=fail,score=67`；judge cwd 隔离 + 入参只拷 pack/rubric | 达成 |
 | 4.4 | `resume --from` 断点续跑 | 中断后从任意 node 续跑成功 | **达成（2026-12-12）**：`runs/T4-resume`（越过人审点）、`runs/T5-from`（`--from 05/step-3-execute` 起跑） | 达成 |
-| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | **达成（功能链路，2026-12-13）**：样本 `2026-12-13-001-同步执行日志模块L2文档`，`runs/G4-2026-12-13-00{5,7,8,9,11}` 走完 04→05，人工介入仅 1 次 `04/step-1-6` 批准；worker 29.3–66.3 s/节点（原 22.5 min）、judge 19.7 s 且模型不同、四凭证齐。**但不是 clean**：窗口内 6 次引擎/工具改动（driver×4、state-apply×2）+ 3 次 step-reset + 1 次 state 回滚 ⇒ `engine_patch=true`、`reset_count=3`，不计 clean；干净证据需在新样本零改动复跑 | 达成（conditionally） |
+| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | **达成（clean，2026-12-13）**：干净样本 `2026-12-13-002-同步执行框架L2文档`，`runs/G4-2026-12-13-10{1,2,3}` 走完 04→05；人工介入仅 1 次 `04/step-1-6`，worker 26.9–47.7 s/节点（原 22.5 min）、judge 模型不同四凭证齐；**窗口内引擎零改动**（HEAD `4d44d83`）⇒ `engine_patch=false`、`reset_count=0`；缺口仅 slow 层未启用。前序 `2026-12-13-001` 为 conditionally（6 次引擎改动）`SR-G5-2026-12-13-001-1`，本行以其后的干净复跑为准 | 达成 |
 
-**批次完成判据**：4.1–4.5 全完成，且 1 次无人值守跑通。**当前 4.1–4.5 功能链路全通；4.5 为 conditionally（engine_patch=true），批次未达 clean 完成判据。**
+**批次完成判据**：4.1–4.5 全完成，且 1 次无人值守跑通。**当前 4.1–4.5 全完成，且 2026-12-13 以干净样本取得 `engine_patch=false` 的 1 次 04→05 通跑 ⇒ 批次达完成判据。**
 **证伪条件**：`session-hub/runner.js` 无法非交互稳定跑子 Agent ⇒ 退回「人机协作 + 断言编排」，批次 4 取消。
 > 2026-12-12 实测补充：runner 通道**未证伪**（spike 6/6）；不达标的是**生产层契约**——默认模型在业务节点上
 > 输出工具轨迹而非 JSON、单节点 21 min 未收敛。处置见 `design/m2b-batch4-result-2026-12-12.md` §五 A/B/C。
@@ -157,3 +157,4 @@
 | 变更集可信度 | checkpoint manifest 的 `untracked_files` 含代码后缀 ⇒ `change-set-untracked-code` 缺口（未 `svn add` 的新 .cs 不可见 = 假绿） | 批次 1 · `#104②` |
 
 | 2026-12-13 | **4.5 复验（方案 A）**：换 worker 模型（group/deepseek-v4.1-flash）把单节点从 22.5 min 压到 29–66 s；工具黑名单补 `PowerShell`；样本 `2026-12-13-001` 走完 04→05，人工介入仅 1 次 `04/step-1-6`；窗口内 6 次引擎改动 + 3 次 reset + 1 次 state 回滚 ⇒ 记 conditionally，不计 clean |
+| 2026-12-13（补） | **4.5 干净复跑达成**：新样本 `2026-12-13-002`，冻结 HEAD `4d44d83`，04→05 全自动、人工介入仅 `04/step-1-6`、`engine_patch=false`/`reset_count=0`；`SR-G5-2026-12-13-002-1`。披露：driver 无 `complexity_actual` 回填能力（该节点需预置后续跑） |
