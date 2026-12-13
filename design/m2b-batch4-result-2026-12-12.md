@@ -188,3 +188,44 @@ python "<0003>/.codebuddy/skills/iteration-workflow/scripts/state-apply.py" appe
 
 
 
+
+## 十二、方案 A 实施与 4.5 复验（2026-12-13）
+
+**范围**：用户 2026-12-13 拍板方案 A（收紧 worker 约束 + 换模型），只做 04→05 单区段。
+**样本**：新建文档类迭代 `2026-12-13-001-同步执行日志模块L2文档`（ADDED 1 个知识库 md，01–03 由 Agent 代笔）。
+
+### 12.1 改动（`tools/gate/g4/g4-driver.py`，commit `02ee23d`→`8004611`）
+
+| # | 改动 | 依据 |
+|:--:|:--|:--|
+| 1 | 工具黑名单 `--worker-deny-tools`：04 = `Bash,PowerShell,Glob,Grep,WebFetch,Task`，05 保留 shell，judge 连 `Write/Edit` 也封 | `claude --help` 实测支持；**只封 Bash 无效**——负向对照中 worker 改用 `PowerShell` 把文件写出来了 |
+| 2 | 换模型：worker `group/deepseek-v4.1-flash[1m]`（原默认 step-5-preview），judge `group/glm-5.3[1m]`，硬校验两者不同 | 003 的 1270 s / 005 的 64 min 均因旧模型不守「只输出 JSON」 |
+| 3 | `--worker-timeout-sec` 默认 1800 → 420 | 21 min 级失败要在 7 min 内暴露 |
+| 4 | pack 增 `references` / `write_allow`（主产物 + 任务清单 ADDED）、prompt 增自检段与逐字标题交底 | 003/005 的「只准写 1 个文件 = manifest」导致 0 代码文件 |
+| 5 | judge 凭证四件：`judged_at` / `session_id` / `model` / `inputs_hash`(sha256(pack+rubric)) | 4.3 取证要求 |
+| 6 | 断言集为空 ⇒ `no-criteria` 停（不再零判据假绿）；`plan_gaps` 非空在 `run_start` 前置拦截 | 夹具实测：node-spec 未加载时旧逻辑直接 step-complete |
+| 7 | 阶段边界：advance 后自动 `baseline-set` + 自动 append 下一阶段 step + `--na-steps` | 否则必停 rc=12 / `05/step-0-baseline-05` 必挂 |
+| 8 | 人审点批准后补 `step-complete` | 否则该步永远 pending，05 边界报 `phase-pending-steps` |
+| 9 | 控制面写保护：`*.state.yaml` / `ACTIVE` 不进 write_allow | 实跑中 worker 直接改坏 state（YAML 解析失败），只能从快照回滚 |
+
+另修 `scripts/state-apply.py` 两处断言缺陷：fast `cmd_zero` 改为在**项目根**执行且不改写相对路径（否则 `doc_lint` 降级套 D8，对合法报告误报）；`has_headings` 兼容「标题内命中」（`### AC-1 …` 满足 `AC-1`）。
+
+### 12.2 4.5 复验结果（`runtime/m2b-b4/runs/G4-2026-12-13-00{5,7,8,9,11}`）
+
+| 项 | 结果 |
+|:--|:--|
+| 区段推进 | 04 全节点 → 05 全节点，`pending_mandatory` 清空（含 6 个 `not_applicable` 由 `--na-steps` 自动标注） |
+| 人工介入 | **仅 1 次**：`04/step-1-6` 由用户「批准，过 04/step-1-6 进 05」后登记 |
+| worker 墙钟 | 29.3–66.3 s（04 段 35.7/61.4/36.2/40.2/51.7/45.9 s；05 段 29.3–66.3 s），**原同节点 22.5 min** |
+| worker 分类 | 全部 `class=ok`；单节点成本 $0.09–$0.25（原 $8.65） |
+| judge | `04/step-1-task-list`：19.7 s、`model=group/glm-5.3[1m]` ≠ worker、四凭证齐全 |
+| 覆盖率缺口 | 仅 `ec-soft-judge not_run`（slow 层未启用，与 004 同口径） |
+
+### 12.3 判定（如实）
+
+- **功能链路达成**：04→05 全部节点由 driver 自动产出、断言通过、状态回写、边界推进。
+- **但不是 clean**：窗口内共 **6 次引擎/工具改动**（driver ×4、state-apply ×2）⇒ `engine_patch=true`、
+  `current_streak` 归零；另有 **3 次 `step-reset`**（重生成任务清单）与 **1 次人工回滚 state**（worker 改坏）。
+- 台账口径：记 `pass` + `engine_patch=true` + `human_repair=true` + `reset_count=3`，**不计 clean**。
+- 遗留：要拿 `engine_patch=false` 的干净证据，需在**新样本**上零改动复跑一次（当前样本已收口）。
+

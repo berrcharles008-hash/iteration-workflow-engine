@@ -68,9 +68,9 @@
 | 4.2 | 人审点 STOP + 审批摘要 | `04/step-1-6` 自动 STOP，摘要字段完整 | **达成（2026-12-12）**：`runs/T1-dry/approval-summary.json`（A6 20 必填 + `decided_at/by/quote`）、`intervention-request.json`、`approval-summary.md`；`--approve-by/--approve-quote` 建档（不代填） | 达成 |
 | 4.3 | 独立 judge 上下文机制化 | judge 独立 spawn，仅收 pack/rubric，输出 JSON | **达成（2026-12-12）**：`runs/T12-judge/judge/05-step-3-execute.json` = `class=ok` / `verdict=fail,score=67`；judge cwd 隔离 + 入参只拷 pack/rubric | 达成 |
 | 4.4 | `resume --from` 断点续跑 | 中断后从任意 node 续跑成功 | **达成（2026-12-12）**：`runs/T4-resume`（越过人审点）、`runs/T5-from`（`--from 05/step-3-execute` 起跑） | 达成 |
-| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | **未达成（2026-12-12）**：`runs/G4-2026-12-12-003` STOP 在首个业务节点 `04/step-1-task-list`——worker 1270 s 输出工具轨迹、非 JSON（`worker-no-json-in-answer`）、零产物；`segment-runs.csv` 记 `fail`。**门后 04 已改方案 B 手工补码闭合（11/11 文件、构建+类型双绿、step-1-6/step-3/step-7 已推进），但手工补码不是无人值守证据，故本行维持「未达成」** | 未达成 |
+| 4.5 | 无人值守验证 | 1 次 `04→05` 人工介入仅 `scheduled_gate` | **达成（功能链路，2026-12-13）**：样本 `2026-12-13-001-同步执行日志模块L2文档`，`runs/G4-2026-12-13-00{5,7,8,9,11}` 走完 04→05，人工介入仅 1 次 `04/step-1-6` 批准；worker 29.3–66.3 s/节点（原 22.5 min）、judge 19.7 s 且模型不同、四凭证齐。**但不是 clean**：窗口内 6 次引擎/工具改动（driver×4、state-apply×2）+ 3 次 step-reset + 1 次 state 回滚 ⇒ `engine_patch=true`、`reset_count=3`，不计 clean；干净证据需在新样本零改动复跑 | 达成（conditionally） |
 
-**批次完成判据**：4.1–4.5 全完成，且 1 次无人值守跑通。**当前 4.1–4.4 完成、4.5 未完成 ⇒ 批次未达完成判据。**
+**批次完成判据**：4.1–4.5 全完成，且 1 次无人值守跑通。**当前 4.1–4.5 功能链路全通；4.5 为 conditionally（engine_patch=true），批次未达 clean 完成判据。**
 **证伪条件**：`session-hub/runner.js` 无法非交互稳定跑子 Agent ⇒ 退回「人机协作 + 断言编排」，批次 4 取消。
 > 2026-12-12 实测补充：runner 通道**未证伪**（spike 6/6）；不达标的是**生产层契约**——默认模型在业务节点上
 > 输出工具轨迹而非 JSON、单节点 21 min 未收敛。处置见 `design/m2b-batch4-result-2026-12-12.md` §五 A/B/C。
@@ -156,3 +156,4 @@
 | N/A 节点 | state 步骤 `not_applicable` ⇒ 判据全 `not_applicable` + `n/a(reason)`，slow **不执行**；driver 记 `na_nodes[]` 不记缺口 | 批次 1 · `#105` |
 | 变更集可信度 | checkpoint manifest 的 `untracked_files` 含代码后缀 ⇒ `change-set-untracked-code` 缺口（未 `svn add` 的新 .cs 不可见 = 假绿） | 批次 1 · `#104②` |
 
+| 2026-12-13 | **4.5 复验（方案 A）**：换 worker 模型（group/deepseek-v4.1-flash）把单节点从 22.5 min 压到 29–66 s；工具黑名单补 `PowerShell`；样本 `2026-12-13-001` 走完 04→05，人工介入仅 1 次 `04/step-1-6`；窗口内 6 次引擎改动 + 3 次 reset + 1 次 state 回滚 ⇒ 记 conditionally，不计 clean |
