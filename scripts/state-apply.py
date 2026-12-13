@@ -964,7 +964,17 @@ def _heading_found(lines, needle):
     needle = str(needle or '').strip()
     if not needle:
         return True
-    return any(ln.strip().startswith(needle) for ln in lines)
+    bare = needle.lstrip('#').strip()
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith(needle):
+            return True
+        # ★ 2026-12-13：`AC-1` 这类判据实际写在标题里（`### AC-1 …`），
+        #   原来只认「行首逐字」⇒ 合法报告被判 0/1（05/step-4-output 实跑）。
+        m = re.match(r'^#{1,6}\s+(.*)$', s)
+        if m and (m.group(1).strip().startswith(bare) or bare.startswith(m.group(1).strip())):
+            return True
+    return False
 
 
 def _check_file_exists(args, spec, iid, phase):
