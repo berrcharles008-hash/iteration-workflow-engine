@@ -28,8 +28,10 @@
 用法：
   python tools/gate/g4/g4-driver.py --project-root <项目根> [--run-id G5-...]
          [--phases 04,05] [--from 05/step-3-execute] [--max-nodes N]
-         [--worker none|real] [--worker-timeout-sec 900] [--slow]
-         [--judge-nodes 04/step-7-code-review] [--stop-at-gate/--no-stop-at-gate]
+         [--worker none|real] [--worker-timeout-sec 420]
+         [--worker-model group/deepseek-v4.1-flash[1m]] [--worker-deny-tools ...]
+         [--judge-nodes 04/step-7-code-review] [--judge-model group/glm-5.3[1m]]
+         [--stop-at-gate/--no-stop-at-gate] [--slow]
          [--state-apply <脚本>] [--engine-root <引擎仓库根>]
 
 退出码：0 = 区段跑完且无缺口；2 = 断言 fail；3 = 无 fail 但覆盖率有缺口；
@@ -39,6 +41,7 @@
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -50,6 +53,26 @@ import time
 SCHEDULED_GATE_REFS = {'04/step-1-6-user-confirm'}
 SEGMENT_PHASES = ('04', '05')
 NODE_SPEC_ROOT = ('engine', 'flow', 'node-spec')
+
+# ★ 方案 A（2026-12-13 用户拍板）：收紧 worker 探索面 + 换模型。
+#   `claude --help` 实测支持 --disallowedTools（逗号分隔）。
+#   ★ 必须同时封 `PowerShell`：本机 claude 暴露 Windows 原生 PowerShell 工具，
+#     只封 Bash 时 worker 会改用 PowerShell 照样跑命令（2026-12-13 负向对照实测：
+#     目标文件被 `Set-Content` 创建成功）。封住后 ToolSearch 也取不到该工具。
+#   ★ 05 保留 shell：`05/step-0-frontend-build` 要产出 `05-frontend-build.log`，
+#     `cmd_exit npm run build` 只验退出码、日志文件无人代写；封死 shell 会让区段必挂 05。
+WORKER_DENY_TOOLS_04 = 'Bash,PowerShell,Glob,Grep,WebFetch,Task'
+WORKER_DENY_TOOLS_05 = 'Glob,Grep,WebFetch,Task'
+# judge 只读 pack/rubric：连 Write/Edit 一并封，避免评审期改动产物
+JUDGE_DENY_TOOLS = 'Bash,PowerShell,Glob,Grep,WebFetch,Task,Write,Edit'
+# 原 CLI 默认 `crowllm/step-5-preview:free[1m]` 在长任务上不守「只输出 JSON」契约
+# （`runs/G4-2026-12-12-003` 1270 s 输出工具轨迹；`-005` team-code 64 min 同症）。
+DEFAULT_WORKER_MODEL = 'group/deepseek-v4.1-flash[1m]'
+DEFAULT_JUDGE_MODEL = 'group/glm-5.3[1m]'
+# 任务清单 ADDED 行（与 `scripts/check-added-files.py` 同口径）
+ADDED_ROW = re.compile(r'\|\s*ADDED\s*\|\s*`([^`]+)`')
+BASE_HINT = re.compile(r'相对\s*`([^`]*[/\\][^`]*)`')
+TASK_LIST_REL = ('04-开发任务清单.md', '04-开发实现/04-开发任务清单.md')
 
 
 # ── 基础工具 ────────────────────────────────────────────────────────────────
@@ -328,6 +351,23 @@ def parse_claude_log(text):
     return None
 
 
+def envelope_model(env):
+    """从 claude 信封取模型名：优先 `modelUsage` 的 key（单模型时唯一且可靠）。"""
+    usage = (env or {}).get('modelUsage')
+    if isinstance(usage, dict) and usage:
+        return ','.join(str(k) for k in usage.keys())
+    m = re.search(r'"model"\s*:\s*"([^"]+)"', str((env or {}).get('result') or ''))
+    return m.group(1) if m else ''
+
+
+def sha256_pair(*paths):
+    """pack + rubric 的 sha256（按文件字节顺序拼接，供 judge 凭证）。"""
+    h = hashlib.sha256()
+    for p in paths:
+        h.update(pathlib.Path(p).read_bytes())
+    return h.hexdigest()
+
+
 def extract_json(text):
     s = (text or '').strip()
     s = re.sub(r'^```(?:json)?', '', s).strip()
@@ -341,12 +381,16 @@ def extract_json(text):
         return None
 
 
-def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model=''):
+def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model='', deny_tools=''):
     """spawn 一个非交互子 Agent；返回分类结果。
 
     ★ 2026-12-11 实测修正：原来用「日志 fd 直写 + exit 后读文件」会偶发读到不完整末尾
       （T9/T10 两次把已成功的 judge 判成 `no-result-envelope`，事后同文件可正常解析）
       ⇒ 改为 **PIPE + communicate**：父进程持有流，读到 EOF 即完整；同时仍把完整文本落日志。
+
+    ★ 2026-12-13（方案 A）：`deny_tools` 追加 `--disallowedTools`。
+      参数顺序有坑：该选项是**变参** `<tools...>`，若插在 prompt 之前会把 prompt 吞成工具名
+      ⇒ 一律 **prompt 之后**追加，且整串用逗号形式单 token。
     """
     pathlib.Path(cwd).mkdir(parents=True, exist_ok=True)
     pathlib.Path(log_path).parent.mkdir(parents=True, exist_ok=True)
@@ -354,6 +398,8 @@ def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model=''):
     if model:
         cmd += ['--model', model]
     cmd.append(prompt)
+    if deny_tools:
+        cmd += ['--disallowedTools', deny_tools]
     started = datetime.datetime.now()
     try:
         proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE,
@@ -388,9 +434,11 @@ def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model=''):
     answer = extract_json(env.get('result'))
     if answer is None:
         return {'class': 'no-json-in-answer', 'detail': str(env.get('result'))[:200],
-                'duration_ms': dur}
+                'duration_ms': dur, 'session_id': env.get('session_id') or ''}
     return {'class': 'ok', 'detail': 'ok', 'duration_ms': dur, 'answer': answer,
-            'cost_usd': env.get('total_cost_usd')}
+            'cost_usd': env.get('total_cost_usd'),
+            'session_id': env.get('session_id') or '',
+            'model': envelope_model(env)}
 
 
 # ── pack 构建 ──────────────────────────────────────────────────────────────
@@ -404,8 +452,72 @@ def node_spec_artifact(engine_root, ref):
     return m.group(1).strip() if m else ''
 
 
+def iteration_dir(ctx):
+    return pathlib.Path(ctx['project_root']) / 'docs' / 'iterations' / ctx['iteration_id']
+
+
+def task_list_path(ctx):
+    """定位本迭代的 04 任务清单（两种目录版式）。"""
+    for rel in TASK_LIST_REL:
+        p = iteration_dir(ctx) / rel
+        if p.is_file():
+            return p
+    return None
+
+
+def resolve_spec_path(ctx, hint):
+    """把 node-spec 的 `{engine}` / `{iteration_id}` 占位符解析成绝对路径。
+
+    ★ `{engine}` = **已部署的 skill 根**（0003/.codebuddy/skills/iteration-workflow），
+      不是引擎仓库根 —— 与 state-apply 的断言解析口径一致。
+    """
+    if not hint:
+        return ''
+    s = str(hint).replace('{iteration_id}', ctx['iteration_id'])
+    s = s.replace('{engine}', str(ctx.get('skill_root') or ''))
+    return '' if '{' in s else s
+
+
+def parse_added_paths(ctx):
+    """任务清单 `| ADDED | `path` |` 行，返回 [(绝对路径)]（与 check-added-files.py 同口径）。"""
+    p = task_list_path(ctx)
+    if not p:
+        return []
+    text = read_text(p)
+    base = ''
+    m = BASE_HINT.search(text)
+    if m:
+        base = m.group(1).strip().strip('/').strip('\\')
+    out = []
+    for m2 in ADDED_ROW.finditer(text):
+        rel = m2.group(1).strip()
+        if not rel or '..' in rel:
+            continue
+        if base and '/' in base and not rel.startswith(base):
+            rel = base + '/' + rel
+        out.append(str(pathlib.Path(ctx['project_root']) / rel))
+    return out
+
+
+def build_pack_references(ctx, artifact_path):
+    """worker 的**参考文件白名单**（pack 自身另算），≤3 条，只给判定必需的。"""
+    refs = []
+    if artifact_path and pathlib.Path(artifact_path).is_file():
+        refs.append(artifact_path)
+    base = iteration_dir(ctx)
+    for rel in ('03-技术方案.md', '01-需求分析与设计/01-需求记录.md',
+                '01-需求记录.md', '04-代码审查报告.md'):
+        cand = base / rel
+        if cand.is_file() and str(cand) not in refs:
+            refs.append(str(cand))
+        if len(refs) >= 3:
+            break
+    return refs[:3]
+
+
 def build_pack(ctx, ref, view, mode):
     phase, step_id = ref.split('/', 1)
+    artifact_path = resolve_spec_path(ctx, node_spec_artifact(ctx.get('engine_root', ''), ref))
     pack = {
         'pack_version': 1,
         'mode': mode,
@@ -414,7 +526,10 @@ def build_pack(ctx, ref, view, mode):
         'step_id': step_id,
         'iteration_id': ctx['iteration_id'],
         'project_root': str(ctx['project_root']),
-        'artifact_hint': node_spec_artifact(ctx.get('engine_root', ''), ref),
+        'artifact_hint': artifact_path or node_spec_artifact(ctx.get('engine_root', ''), ref),
+        # ★ 方案 A：worker 的读/写白名单，写盘口径 = 主产物 + 任务清单 ADDED（不含其它）
+        'references': build_pack_references(ctx, artifact_path),
+        'write_allow': ([artifact_path] if artifact_path else []) + parse_added_paths(ctx),
         'exit_criteria': [
             {'id': c.get('id'), 'desc': c.get('desc'), 'tier': c.get('tier'),
              'result': c.get('result'), 'evidence': c.get('evidence')}
@@ -443,15 +558,28 @@ def worker_prompt(pack_path, pack):
         '工作目录 = 项目根 %s。pack 在 %s（先读它）。' % (pack['project_root'], pack_path),
     ]
     if pack.get('artifact_hint'):
-        lines.append('主产物路径（按项目根解析，{iteration_id}=%s）：%s' % (
-            pack['iteration_id'], pack['artifact_hint']))
+        lines.append('主产物（绝对路径）：%s' % pack['artifact_hint'])
+    refs = pack.get('references') or []
+    lines.append('可读文件白名单（只有这些，禁止其它任何读取/检索）：')
+    lines.append('  - pack 自身：%s' % pack_path)
+    for r in refs:
+        lines.append('  - %s' % r)
+    allow = pack.get('write_allow') or []
+    lines.append('可写文件白名单（只有这些，禁止创建/修改其它任何文件）：')
+    for a in allow:
+        lines.append('  - %s' % a)
     lines += [
         '硬约束（违反即判失败，driver 会核文件时间戳与数量）：',
-        '  1) 本轮**只允许创建/修改 1 个文件**：上面那个主产物；其余文件一律只读。',
-        '  2) 最多读 3 个参考文件（同类已有产物），**禁止全仓检索/遍历**；读完立刻动笔。',
-        '  3) 先写文件、再输出 JSON；不要边想边输出。',
+        '  1) 只准写上面「可写白名单」里的文件；写其它文件 = 越界，本轮判失败。',
+        '  2) 只准读上面「可读白名单」里的文件；禁止 Glob/Grep/遍历/全仓检索。',
+        '  3) **自检**：工具调用累计超过 3 次仍未开始写文件 ⇒ 立即停止探索，直接写主产物再输出 JSON。',
+        '  4) 先写文件、再输出 JSON；不要边想边输出。',
         '目标：让 pack.exit_criteria 全部满足（判据由 driver 机械断言，不看你自述）。',
-        '禁止改 state.yaml/ACTIVE、禁止版本库提交、禁止跑构建（构建另有节点）。',
+        '禁止改 state.yaml/ACTIVE、禁止版本库提交。',
+    ]
+    if pack.get('phase') != '05':
+        lines.append('禁止跑构建（构建另有节点）。')
+    lines += [
         '完成后**只输出一个 JSON**（不要 markdown 代码块、不要解释、不要工具调用记录）：',
         '{"node_ref":"%s","done":true,"artifacts":["<相对路径>"],"commands":["<命令>"],"notes":"<≤300字>"}' % pack['node_ref'],
     ]
@@ -566,9 +694,16 @@ def main(argv=None):
     ap.add_argument('--max-nodes', type=int, default=0)
     ap.add_argument('--worker', choices=['none', 'real'], default='none')
     ap.add_argument('--worker-engine', default='', help='worker 可执行文件（默认探测 claude.exe）')
-    ap.add_argument('--worker-model', default='', help='透传给 claude -p --model（留空=CLI 默认）')
-    ap.add_argument('--worker-timeout-sec', type=int, default=1800,
-                    help='单节点 worker 上限（实测：业务节点 13-15min 量级，900s 偏紧）')
+    ap.add_argument('--worker-model', default=DEFAULT_WORKER_MODEL,
+                    help='透传给 claude -p --model（默认 %s；原 CLI 默认 step-5-preview 不守 JSON 契约）'
+                         % DEFAULT_WORKER_MODEL)
+    ap.add_argument('--worker-deny-tools', default='',
+                    help='覆盖 worker 工具黑名单（默认 04=%s / 05=%s）'
+                         % (WORKER_DENY_TOOLS_04, WORKER_DENY_TOOLS_05))
+    ap.add_argument('--worker-timeout-sec', type=int, default=420,
+                    help='单节点 worker 上限（方案 A：21min 级失败要在 7min 内暴露）')
+    ap.add_argument('--judge-model', default=DEFAULT_JUDGE_MODEL,
+                    help='judge 模型（默认 %s；必须与 worker 模型不同）' % DEFAULT_JUDGE_MODEL)
     ap.add_argument('--judge-nodes', default='')
     ap.add_argument('--judge-timeout-sec', type=int, default=300)
     ap.add_argument('--slow', action='store_true')
@@ -581,6 +716,11 @@ def main(argv=None):
     ap.add_argument('--state-apply', default='')
     ap.add_argument('--engine-root', default='')
     args = ap.parse_args(argv)
+
+    # ★ 方案 A：judge 必须换模型（同模型 = 同上下文偏差，判定不独立）
+    if args.judge_nodes and args.judge_model.strip() == args.worker_model.strip():
+        print('[g4] judge 与 worker 不能是同一模型（当前均为 %s）' % args.judge_model)
+        return 1
 
     root = pathlib.Path(args.project_root).resolve()
     state_apply = pathlib.Path(args.state_apply).resolve() if args.state_apply else (
@@ -675,6 +815,14 @@ def main(argv=None):
     completed, failed, pending = [], [], []
     hard = {}
     rc = 0
+    # ★ P1-5：覆盖率缺口**前置**拦截（不是跑完再报告）
+    if plan_gaps:
+        summary['stopped_at'] = plan_gaps[0].get('ref') or ''
+        summary['stop_kind'] = 'coverage-gap'
+        events.emit('stop', ref=summary['stopped_at'], kind='coverage-gap',
+                    gaps=len(plan_gaps))
+        plan = []
+        rc = 3
     claude_exe = resolve_claude_exe(args.worker_engine) if (args.worker == 'real'
                                                            or args.judge_nodes) else ''
 
@@ -743,6 +891,16 @@ def main(argv=None):
             events.emit('node_skip', ref=ref, why='not_applicable', reason=view['na_reason'])
             continue
 
+        # ★ 2026-12-13 夹具实测发现的假绿：node-spec 未加载时断言集为空（total=0）
+        #   ⇒ 旧逻辑会「零判据通过」并 step-complete。判据缺失是配置错误，必须停。
+        if not (view.get('criteria') or []):
+            summary['failed'].append({'ref': ref, 'kind': 'no-criteria',
+                                      'detail': '节点无可用判据（node-spec 未加载或缺失）'})
+            summary['stopped_at'] = ref
+            events.emit('stop', ref=ref, kind='no-criteria')
+            rc = 2
+            break
+
         # ── 人审点 STOP（4.2）────────────────────────────────────────────
         if ref in SCHEDULED_GATE_REFS and args.stop_at_gate:
             # 批准是**迭代级**事实：run-id 每轮不同 ⇒ 除 per-run 证据副本外，另存迭代级 store，
@@ -796,12 +954,17 @@ def main(argv=None):
         if args.worker == 'real':
             pack_path, pack = build_pack(ctx, ref, view, 'real')
             log_path = out_dir / 'logs' / (ref.replace('/', '-') + '.log')
+            deny = args.worker_deny_tools or (
+                WORKER_DENY_TOOLS_04 if node_phase == '04' else WORKER_DENY_TOOLS_05)
             res = spawn_agent(claude_exe, worker_prompt(pack_path, pack), str(root),
-                              log_path, args.worker_timeout_sec, args.worker_model)
+                              log_path, args.worker_timeout_sec, args.worker_model, deny)
             events.emit('worker_done', ref=ref, **{k: v for k, v in res.items() if k != 'answer'})
             summary['workers'].append({'ref': ref, 'result': res.get('class'),
                                        'duration_ms': res.get('duration_ms'),
-                                       'cost_usd': res.get('cost_usd')})
+                                       'cost_usd': res.get('cost_usd'),
+                                       'model': res.get('model'),
+                                       'session_id': res.get('session_id'),
+                                       'deny_tools': deny})
             if res.get('class') != 'ok':
                 summary['failed'].append({'ref': ref, 'kind': 'worker-' + str(res.get('class')),
                                           'detail': str(res.get('detail'))[:200]})
@@ -846,12 +1009,20 @@ def main(argv=None):
             jrubric.write_text(read_text(rubric_path), encoding='utf-8')
             jres = spawn_agent(claude_exe, judge_prompt('pack.json', 'rubric.md'), str(judge_cwd),
                                out_dir / 'judge' / (ref.replace('/', '-') + '.log'),
-                               args.judge_timeout_sec, args.worker_model)
+                               args.judge_timeout_sec, args.judge_model,
+                               JUDGE_DENY_TOOLS)
             verdict = jres.get('answer') if jres.get('class') == 'ok' else None
+            # ★ 方案 A：judge 凭证四件（session_id / model / judged_at / inputs_hash）
             write_json(out_dir / 'judge' / (ref.replace('/', '-') + '.json'),
-                       {'at': now_minute(), 'ref': ref, 'spawn': {
-                           'class': jres.get('class'), 'duration_ms': jres.get('duration_ms')},
-                           'verdict': verdict})
+                       {'at': now_minute(), 'ref': ref,
+                        'judged_at': now_iso(),
+                        'session_id': jres.get('session_id') or '',
+                        'model': jres.get('model') or args.judge_model,
+                        'inputs_hash': sha256_pair(jpack, jrubric),
+                        'spawn': {
+                            'class': jres.get('class'), 'duration_ms': jres.get('duration_ms'),
+                            'deny_tools': JUDGE_DENY_TOOLS},
+                        'verdict': verdict})
             summary['judges'].append({'ref': ref, 'class': jres.get('class'),
                                       'verdict': (verdict or {}).get('verdict')})
             summary['soft_assertions'][ref] = (verdict or {}).get('verdict') or 'unknown'

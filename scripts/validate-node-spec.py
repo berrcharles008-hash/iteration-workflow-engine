@@ -31,6 +31,9 @@ FAST_CMD_SCRIPTS = (
     'check-csproj-include.py',
     # Gate 3（2026-12-08）：证据 JSON 取值断言（#100 两段式 / 写库回滚证据）
     'check-evidence.py',
+    # M2b 批次 4（2026-12-12 B-1 判据硬化）：state-apply 白名单已加、本清单漏加
+    # ⇒ `04/step-3-team-code` 的 `ec-added-files` 被判「未命中白名单」（ERR 1，2026-12-13 实测）
+    'check-added-files.py',
 )
 TOP_KEYS = ('step_id', 'version', 'artifact', 'exit_criteria', 'pack_inputs')
 
