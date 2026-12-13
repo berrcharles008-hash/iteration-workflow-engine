@@ -1042,15 +1042,16 @@ def _check_cmd_zero(args, spec, iid, phase):
         timeout = 60
     env = dict(os.environ)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    cmd_args = []
-    for a in argv[2:]:
-        if not a.startswith('-'):
-            cand = _resolve_path(a)
-            if cand.exists():
-                a = str(cand)
-        cmd_args.append(a)
+    # ★ 2026-12-13：原来把非选项参数一律改写成绝对路径，导致 doc_lint 无法按
+    #   `docs/iterations/<iid>/04-*.md` 前缀识别文档类型 ⇒ 降级套通用规则 D8
+    #   （要求「## 结论摘要」），对合法报告误报 ERROR。保持原样 + cwd=项目根。
+    cmd_args = list(argv[2:])
     try:
-        proc = subprocess.run([sys.executable, str(script)] + cmd_args, cwd=str(engine_root()),
+        # ★ 2026-12-13：fast cmd_zero 原来用 cwd=engine_root()（skill 根），
+        #   doc_lint 因此读不到项目 manifest（iterations-dir/module 判定降级）
+        #   ⇒ 对合法报告误报 D8「缺 ## 结论摘要」。断言应在**项目根**执行。
+        workdir = ROOT if ROOT.is_dir() else engine_root()
+        proc = subprocess.run([sys.executable, str(script)] + cmd_args, cwd=str(workdir),
                               capture_output=True, text=True, encoding='utf-8',
                               errors='replace', timeout=timeout, env=env)
     except Exception as exc:
