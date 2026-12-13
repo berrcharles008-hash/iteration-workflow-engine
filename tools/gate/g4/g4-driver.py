@@ -1085,6 +1085,17 @@ def main(argv=None):
             summary['nodes'].append({'ref': ref, 'kind': 'scheduled_gate',
                                      'approved_by': prev.get('by'), 'pass': 0, 'fail': 0})
             ctx['approval'] = {'by': str(prev.get('by')), 'quote': str(prev.get('quote') or '')}
+            # ★ 2026-12-13 实跑：批准后只记 node_skip、不 step-complete ⇒ 该步永远 pending，
+            #   05 边界 `pending_mandatory` 一直含它 ⇒ rc=3 phase-pending-steps。
+            g_rc, g_out, g_err = st.step_complete(step_id)
+            events.emit('step_complete', ref=ref, rc=g_rc,
+                        out=(g_out or g_err or '').strip()[:160])
+            if g_rc != 0:
+                summary['failed'].append({'ref': ref, 'kind': 'gate-step-complete-failed',
+                                          'detail': ((g_out or '') + (g_err or ''))[:200]})
+                summary['stopped_at'] = ref
+                rc = 2
+                break
             completed.append(ref)
             continue
 
