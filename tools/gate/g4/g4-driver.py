@@ -550,6 +550,12 @@ def build_pack_references(ctx, artifact_path):
     return refs[:3]
 
 
+def is_control_plane(path):
+    """state.yaml / ACTIVE 一律不得交给 worker 写（实跑中 worker 直接改坏过 state）。"""
+    p = str(path or '').replace('\\', '/').lower().rstrip('/')
+    return p.endswith('.state.yaml') or p.endswith('/active') or p.endswith('.state.archived.yaml')
+
+
 def build_pack(ctx, ref, view, mode):
     phase, step_id = ref.split('/', 1)
     artifact_path = resolve_spec_path(ctx, node_spec_artifact(ctx.get('engine_root', ''), ref))
@@ -564,8 +570,9 @@ def build_pack(ctx, ref, view, mode):
         'project_root': str(ctx['project_root']),
         'artifact_hint': artifact_path or node_spec_artifact(ctx.get('engine_root', ''), ref),
         # ★ 方案 A：worker 的读/写白名单，写盘口径 = 主产物 + 任务清单 ADDED（不含其它）
-        'references': build_pack_references(ctx, artifact_path),
-        'write_allow': ([artifact_path] if artifact_path else []) + parse_added_paths(ctx),
+        'references': [p for p in build_pack_references(ctx, artifact_path) if not is_control_plane(p)],
+        'write_allow': [p for p in (([artifact_path] if artifact_path else []) + parse_added_paths(ctx))
+                        if not is_control_plane(p)],
         'exit_criteria': [
             {'id': c.get('id'), 'desc': c.get('desc'), 'tier': c.get('tier'),
              'result': c.get('result'), 'evidence': c.get('evidence'),
@@ -608,6 +615,8 @@ def worker_prompt(pack_path, pack):
         lines.append('  - %s' % r)
     allow = pack.get('write_allow') or []
     lines.append('可写文件白名单（只有这些，禁止创建/修改其它任何文件）：')
+    if not allow:
+        lines.append('  （本节点无需写文件：核对既有产物后直接输出 JSON，禁止改 state.yaml / ACTIVE）')
     for a in allow:
         lines.append('  - %s' % a)
     heads = []
