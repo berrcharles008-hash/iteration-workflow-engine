@@ -249,7 +249,8 @@ python "<0003>/.codebuddy/skills/iteration-workflow/scripts/state-apply.py" appe
 **两点如实披露**：
 1. `-102` 停在 `04/step-5-6-complexity-actual`：`complexity_actual` 未回填，而 driver **没有回填能力**
    （该字段需按复杂度规则判定）。预置后 `--from` 续跑 ⇒ **这是 driver 的已知能力缺口**，
-   不是引擎改动，也不属缺陷返工；后续如需全自动，应给 driver 加 `complexity_actual` 回填命令。
+   不是引擎改动，也不属缺陷返工。**当日已补**（`d4d25fc`）：worker 回传取值、driver 经
+   `state-apply patch --allow-new` 落盘，夹具 `T-COMPLEXITY-20261213` 实测通过。
 2. 区段分 3 次 driver 调用（101 04段→门 / 102 门后→复杂度失败 / 103 续跑→05），按 `--resume` 语义属同一区段。
 
 **判定**：4.5 **达成（clean）**，台账行 `SR-G5-2026-12-13-002-1`。

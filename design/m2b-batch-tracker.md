@@ -158,3 +158,4 @@
 
 | 2026-12-13 | **4.5 复验（方案 A）**：换 worker 模型（group/deepseek-v4.1-flash）把单节点从 22.5 min 压到 29–66 s；工具黑名单补 `PowerShell`；样本 `2026-12-13-001` 走完 04→05，人工介入仅 1 次 `04/step-1-6`；窗口内 6 次引擎改动 + 3 次 reset + 1 次 state 回滚 ⇒ 记 conditionally，不计 clean |
 | 2026-12-13（补） | **4.5 干净复跑达成**：新样本 `2026-12-13-002`，冻结 HEAD `4d44d83`，04→05 全自动、人工介入仅 `04/step-1-6`、`engine_patch=false`/`reset_count=0`；`SR-G5-2026-12-13-002-1`。披露：driver 无 `complexity_actual` 回填能力（该节点需预置后续跑） |
+| 2026-12-13（补 2） | `complexity_actual` 回填能力补齐（`d4d25fc`）：worker 按 complexity-scoring 判定、driver 校验后经 state-apply 落盘；夹具 `T-COMPLEXITY` 通过。另完成 `.codex` 窄口径对齐（6 脚本 + node-spec，state 回归 110/111→116/116、node-spec 22/0、门禁 134/134）；`.claude`/`.agents` 留给 `2026-12-10-003-引擎副本对齐` 收口 |
