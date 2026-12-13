@@ -154,7 +154,12 @@ ROOT = pathlib.Path(os.environ.get('STATE_APPLY_ROOT') or SELF.parents[4])
 #   现在统一走 `runtime_dir()`（= `ROOT/<IDE>/skills/iteration-workflow/runtime`，跟随 STATE_APPLY_ROOT）。
 SESSION = os.environ.get('STATE_APPLY_SESSION') or ('pid-' + str(os.getpid()))
 
-ALLOWED_CONFIRM_BY = ('qq#', 'ide', 'handoff', 'bypass')
+# P1-7（2026-12-13）：`auto-judge` 仅作为**05 内部**步骤的确认语义词收编；
+#   跨阶段（含 04→05）一律不得使用，phase-advance 处显式拒绝。
+ALLOWED_CONFIRM_BY = ('qq#', 'ide', 'handoff', 'bypass', 'auto-judge')
+# P1-6（2026-12-13）：interventions.csv 的 type 受控词表（新增取值须先登记于此）
+INTERVENTION_TYPES = ('scheduled_gate', 'scope-unclear', 'risk-accept', 'gate_open',
+                      'engine_patch', 'human_repair', 'approval', 'other')
 
 # ★ TOOL-ANSWERKIND（2026-10-20 · 工单见 runtime/TOOL-ANSWERKIND-四件套.md §9）：phase_confirm.quote 真伪校验。
 #   事故：用户 QQ 回选项 D「回 IDE 原会话拍板」，答案文件 answer=ide/defer-ide（allowed=false），
@@ -2890,6 +2895,10 @@ def main():
             if not by or not any(by.startswith(p) or by == p for p in ALLOWED_CONFIRM_BY):
                 say('phase-advance 拒绝：--confirm-by 缺失或非法（允许 qq#N / ide / handoff / bypass）')
                 return 2
+            if by == 'auto-judge':
+                say('phase-advance 拒绝：auto-judge 仅限 05 内部步骤，不得用于阶段推进'
+                    '（04→05 必须 04/step-1-6 人工批准）')
+                return 2
             if by == 'ide' and not quote:
                 say('phase-advance 拒绝：by=ide 时 --quote 必填（用户通过语原文）')
                 return 2
@@ -3278,6 +3287,11 @@ def main():
             if any(r['intervention_id'] == rid for r in rows) or _has_event(orig, 'intervention_requested', rid):
                 say('ALREADY REQUESTED: {}（零写入）'.format(rid))
                 return 0
+            itype = str(data.get('type') or '').strip()
+            if itype and itype not in INTERVENTION_TYPES:
+                say('intervention-request 拒绝：type 非法（{}）；允许 {}'.format(
+                    itype, ' / '.join(INTERVENTION_TYPES)))
+                return 2
             gate = _csv_bool(data.get('scheduled_gate'), False)
             rows.append({
                 'intervention_id': rid,
