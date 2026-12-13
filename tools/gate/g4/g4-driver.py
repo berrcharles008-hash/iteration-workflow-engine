@@ -559,6 +559,9 @@ def worker_prompt(pack_path, pack):
     ]
     if pack.get('artifact_hint'):
         lines.append('主产物（绝对路径）：%s' % pack['artifact_hint'])
+        if str(pack['artifact_hint']).lower().endswith('.json'):
+            lines.append('  主产物是 JSON：至少写入 {"node":"%s","files":["<本次改动的相对路径>"]}'
+                         % pack.get('node_ref'))
     refs = pack.get('references') or []
     lines.append('可读文件白名单（只有这些，禁止其它任何读取/检索）：')
     lines.append('  - pack 自身：%s' % pack_path)
@@ -682,6 +685,43 @@ def collect_task_context(root, iteration_id):
     tasks = len(re.findall(r'^\|\s*T-', text, re.M)) if text else 0
     return ({'source': str(doc.name) if text else '', 'tasks': tasks},
             '见 04-开发任务清单「依赖关系」节' if text else '')
+
+
+def parse_phase_steps_md(engine_root):
+    """解析 `engine/flow/phase-steps.md` 的步骤表 ⇒ ({id: {name, mandatory}}, 行序)。
+
+    用途：阶段边界自动 append 下一阶段 step（协议限制：只能 advance 之后 append）。
+    """
+    rows, order = {}, []
+    p = pathlib.Path(engine_root) / 'engine' / 'flow' / 'phase-steps.md'
+    if not p.is_file():
+        return rows, order
+    for line in read_text(p).splitlines():
+        m = re.match(r'^\|\s*(step-[A-Za-z0-9_.\-]+)\s*\|\s*([^|]+?)\s*\|\s*(✅|—)\s*\|', line)
+        if not m:
+            continue
+        sid, name, flag = m.group(1), m.group(2).strip(), m.group(3)
+        rows[sid] = {'name': name, 'mandatory': flag == '✅'}
+        order.append(sid)
+    return rows, order
+
+
+def append_phase_steps(st, engine_root, phase, spec_index):
+    """把下一阶段「有 node-spec 的 step」按 phase-steps.md 行序 append 进 state。
+
+    返回 (rc, 文本)。协议要求必须 `phase-advance` 之后才能 append（state-apply 硬校验）。
+    """
+    rows, order = parse_phase_steps_md(engine_root)
+    ids = [sid for sid, ph in spec_index.items() if ph == phase]
+    if not ids:
+        return 1, 'node-spec 无该阶段步骤'
+    ids.sort(key=lambda x: order.index(x) if x in order else 999)
+    payload = ';'.join(
+        '%s|%s|pending|%s' % (sid, rows.get(sid, {}).get('name', sid),
+                              'true' if rows.get(sid, {}).get('mandatory', True) else 'false')
+        for sid in ids)
+    rc, out, err = st.call('append-steps', '--steps', payload)
+    return rc, ((out or '') + (err or '')).strip()
 
 
 def main(argv=None):
@@ -865,8 +905,20 @@ def main(argv=None):
                 summary['stopped_at'] = ref
                 rc = 2
                 break
+            # ★ M1 产物内容合同：进入新阶段后**立刻**记 artifact_baseline。
+            #   缺这一步 ⇒ `05/step-0-baseline-05`（artifact=state.yaml + yaml_field）必挂。
+            #   仍经 state-apply（R-control：driver 不直接写 state）。
+            b_rc, b_out, b_err = st.call('baseline-set', '--phase', node_phase)
+            events.emit('phase_baseline', phase=node_phase, rc=b_rc,
+                        out=(b_out or b_err or '').strip()[:160])
             # 协议限制：下一阶段 step 只能在 advance 之后 append（state-apply 硬校验）
+            # ⇒ driver 在边界自动补齐（否则 04→05 必停在 rc=12，无人值守不成立）
             pend2 = (st.json_call('resume').get('steps') or {}).get('pending_mandatory') or []
+            if not pend2:
+                a_rc, a_txt = append_phase_steps(st, engine_root, node_phase, spec_index)
+                events.emit('phase_steps_append', phase=node_phase, rc=a_rc,
+                            out=(a_txt or '').strip().splitlines()[0][:200] if a_txt else '')
+                pend2 = (st.json_call('resume').get('steps') or {}).get('pending_mandatory') or []
             if not pend2:
                 events.emit('stop', ref=ref, kind='phase-steps-missing')
                 summary['stopped_at'] = ref
