@@ -699,6 +699,28 @@ def collect_task_context(root, iteration_id):
             '见 04-开发任务清单「依赖关系」节' if text else '')
 
 
+def apply_na_steps(st, na_spec, phase=''):
+    """按 `--na-steps "05/step-0-frontend-build:理由;05/step-3-5-real-link:理由"` 标 n/a。
+
+    用途：样本与某类节点无关（如纯文档迭代无前端构建 / 无真链路）时，
+    让「不适用」也走 state-apply（R-control），而不是靠人工在窗口里补。
+    返回 [(ref, rc)]。
+    """
+    out = []
+    for item in (na_spec or '').split(';'):
+        item = item.strip()
+        if not item or ':' not in item:
+            continue
+        ref, reason = item.split(':', 1)
+        ref = ref.strip()
+        if phase and not ref.startswith(phase + '/'):
+            continue
+        rc, o, e = st.call('step-na', '--id', ref.split('/', 1)[1],
+                           '--reason', reason.strip() or '本迭代不适用')
+        out.append((ref, rc))
+    return out
+
+
 def parse_phase_steps_md(engine_root):
     """解析 `engine/flow/phase-steps.md` 的步骤表 ⇒ ({id: {name, mandatory}}, 行序)。
 
@@ -756,6 +778,8 @@ def main(argv=None):
                     help='单节点 worker 上限（方案 A：21min 级失败要在 7min 内暴露）')
     ap.add_argument('--judge-model', default=DEFAULT_JUDGE_MODEL,
                     help='judge 模型（默认 %s；必须与 worker 模型不同）' % DEFAULT_JUDGE_MODEL)
+    ap.add_argument('--na-steps', default='',
+                    help='自动标 n/a：`05/step-x:理由;05/step-y:理由`（经 state-apply step-na）')
     ap.add_argument('--judge-nodes', default='')
     ap.add_argument('--judge-timeout-sec', type=int, default=300)
     ap.add_argument('--slow', action='store_true')
@@ -878,6 +902,11 @@ def main(argv=None):
     claude_exe = resolve_claude_exe(args.worker_engine) if (args.worker == 'real'
                                                            or args.judge_nodes) else ''
 
+    # 起跑即处理本阶段的「不适用」步骤（续跑停在 05 时同样生效）
+    if args.na_steps:
+        for r, na_rc in apply_na_steps(st, args.na_steps, state_phase(st.json_call('resume'))):
+            events.emit('step_na', ref=r, rc=na_rc)
+
     for ref in plan:
         node_phase = ref.split('/', 1)[0]
         cur_phase = state_phase(st.json_call('resume'))
@@ -930,6 +959,11 @@ def main(argv=None):
                 a_rc, a_txt = append_phase_steps(st, engine_root, node_phase, spec_index)
                 events.emit('phase_steps_append', phase=node_phase, rc=a_rc,
                             out=(a_txt or '').strip().splitlines()[0][:200] if a_txt else '')
+                pend2 = (st.json_call('resume').get('steps') or {}).get('pending_mandatory') or []
+            # 新阶段 append 后再处理该阶段的「不适用」步骤
+            if args.na_steps:
+                for r, na_rc in apply_na_steps(st, args.na_steps, node_phase):
+                    events.emit('step_na', ref=r, rc=na_rc)
                 pend2 = (st.json_call('resume').get('steps') or {}).get('pending_mandatory') or []
             if not pend2:
                 events.emit('stop', ref=ref, kind='phase-steps-missing')
