@@ -534,11 +534,15 @@ def node_spec_criteria_args(engine_root, ref):
     return out
 
 
-def build_pack_references(ctx, artifact_path):
+def build_pack_references(ctx, artifact_path, ref=''):
     """worker 的**参考文件白名单**（pack 自身另算），≤3 条，只给判定必需的。"""
     refs = []
-    if artifact_path and pathlib.Path(artifact_path).is_file():
+    if artifact_path and pathlib.Path(artifact_path).is_file() and not is_control_plane(artifact_path):
         refs.append(artifact_path)
+    if ref == COMPLEXITY_NODE:
+        doc = pathlib.Path(ctx.get('engine_root') or '').joinpath(*COMPLEXITY_SCORING_DOC)
+        if doc.is_file():
+            refs.append(str(doc))
     base = iteration_dir(ctx)
     for rel in ('03-技术方案.md', '01-需求分析与设计/01-需求记录.md',
                 '01-需求记录.md', '04-代码审查报告.md'):
@@ -548,6 +552,33 @@ def build_pack_references(ctx, artifact_path):
         if len(refs) >= 3:
             break
     return refs[:3]
+
+
+COMPLEXITY_NODE = '04/step-5-6-complexity-actual'
+COMPLEXITY_LEVELS = ('🟢', '🟡', '🔴')
+COMPLEXITY_SCORING_DOC = ('engine', 'flow', 'complexity-scoring.md')
+
+
+def apply_complexity_actual(st, ctx, answer):
+    """把 worker 判定的复杂度实际值写回 state（只经 state-apply patch）。
+
+    ★ 2026-12-13：`04/step-5-6-complexity-actual` 的判据要求 state 里有
+      `complexity_actual`，但 driver 原先没有回填能力 ⇒ 只能人工预置。
+      现在由 worker 按 `complexity-scoring.md` 判 9 因素并回传取值，driver 校验后落盘。
+    """
+    val = str((answer or {}).get('complexity_actual') or '').strip()
+    note = str((answer or {}).get('complexity_note') or '').strip()
+    if not val:
+        return 2, 'worker 未返回 complexity_actual'
+    if val not in COMPLEXITY_LEVELS:
+        return 2, '非法取值 %r（允许 %s）' % (val, '/'.join(COMPLEXITY_LEVELS))
+    payload = {'complexity_actual': val}
+    if note:
+        payload['complexity_actual_note'] = note[:200]
+    p = pathlib.Path(ctx['out_dir']) / 'complexity-actual.json'
+    write_json(p, payload)
+    rc, out, err = st.call('patch', '--allow-new', '--file', str(p))
+    return rc, ((out or '') + (err or '')).strip()
 
 
 def is_control_plane(path):
@@ -570,7 +601,7 @@ def build_pack(ctx, ref, view, mode):
         'project_root': str(ctx['project_root']),
         'artifact_hint': artifact_path or node_spec_artifact(ctx.get('engine_root', ''), ref),
         # ★ 方案 A：worker 的读/写白名单，写盘口径 = 主产物 + 任务清单 ADDED（不含其它）
-        'references': [p for p in build_pack_references(ctx, artifact_path) if not is_control_plane(p)],
+        'references': [p for p in build_pack_references(ctx, artifact_path, ref) if not is_control_plane(p)],
         'write_allow': [p for p in (([artifact_path] if artifact_path else []) + parse_added_paths(ctx))
                         if not is_control_plane(p)],
         'exit_criteria': [
@@ -647,8 +678,18 @@ def worker_prompt(pack_path, pack):
         lines.append('禁止跑构建（构建另有节点）。')
     lines += [
         '完成后**只输出一个 JSON**（不要 markdown 代码块、不要解释、不要工具调用记录）：',
-        '{"node_ref":"%s","done":true,"artifacts":["<相对路径>"],"commands":["<命令>"],"notes":"<≤300字>"}' % pack['node_ref'],
     ]
+    if pack.get('node_ref') == COMPLEXITY_NODE:
+        lines += [
+            '本节点必须额外判定复杂度实际值（按参考文档的分档规则，取值只能是 🟢 / 🟡 / 🔴）：',
+            '{"node_ref":"%s","done":true,"artifacts":[],"commands":[],'
+            '"complexity_actual":"🟢|🟡|🔴","complexity_note":"<≤100字>","notes":"<≤300字>"}'
+            % pack['node_ref'],
+        ]
+    else:
+        lines.append(
+            '{"node_ref":"%s","done":true,"artifacts":["<相对路径>"],"commands":["<命令>"],"notes":"<≤300字>"}'
+            % pack['node_ref'])
     return '\n'.join(lines)
 
 
@@ -1131,6 +1172,16 @@ def main(argv=None):
                 summary['stopped_at'] = ref
                 rc = 2
                 break
+            # ★ 复杂度实际值回填：worker 只回传取值，落盘仍经 state-apply（R-control 不变）
+            if ref == COMPLEXITY_NODE:
+                p_rc, p_txt = apply_complexity_actual(st, ctx, res.get('answer') or {})
+                events.emit('complexity_patch', ref=ref, rc=p_rc, detail=(p_txt or '')[:160])
+                if p_rc != 0:
+                    summary['failed'].append({'ref': ref, 'kind': 'complexity-patch-failed',
+                                              'detail': (p_txt or '')[:200]})
+                    summary['stopped_at'] = ref
+                    rc = 2
+                    break
 
         # ── 断言（fast/slow）─────────────────────────────────────────────
         view = assert_view(st.assert_ref(ref, slow=args.slow))
