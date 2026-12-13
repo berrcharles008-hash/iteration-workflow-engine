@@ -693,14 +693,190 @@ def worker_prompt(pack_path, pack):
     return '\n'.join(lines)
 
 
-def judge_prompt(pack_path, rubric_path):
-    return '\n'.join([
+def judge_prompt(pack_path, rubric_path, schema=None):
+    lines = [
         '你是独立评审者（judge）。你只依据两个输入做判定，不读其它文档、不看历史对话：',
         '  1) pack：%s' % pack_path,
         '  2) rubric：%s' % rubric_path,
+        '产物原文已拷进当前工作目录（见 pack.references / pack.artifact_local，均为相对路径）；',
+        '只准读 pack、rubric 与这些相对路径文件：禁止 Read cwd 之外的绝对路径（会被拒）、禁止检索。',
+        '工具调用总数 ≤ 6 次；读完输入后立即给结论。',
         '按 rubric 逐条判定 pack 中的产物是否达到要求，只输出一个 JSON（无 markdown 包裹）：',
-        '{"verdict":"pass|fail","score":<0-100>,"findings":[{"id":"<rubric id>","pass":true,"reason":"<≤200字>"}]}',
-    ])
+    ]
+    if isinstance(schema, dict) and schema:
+        # ★ rubric JSON 自带 output_schema 时以它为准（verdict/critical/scores/reason/evidence）
+        lines.append(json.dumps(schema, ensure_ascii=False))
+    else:
+        lines.append('{"verdict":"pass|fail","score":<0-100>,"findings":[{"id":"<rubric id>",'
+                     '"pass":true,"reason":"<≤200字>"}]}')
+    return '\n'.join(lines)
+
+
+# ── 独立 judge（4.3）＋ node-spec 兼容落盘 ────────────────────────────────────
+JUDGE_SPEC_RUN_ROOT = ('runtime', 'm2b-gate1', 'runs')
+
+
+def spec_judge_path(ctx, ref):
+    """node-spec `ec-soft-judge` 固定读取路径（与 node-spec 的 {engine} 口径一致）。"""
+    return (pathlib.Path(ctx['skill_root']).joinpath(*JUDGE_SPEC_RUN_ROOT)
+            / ctx['iteration_id'] / 'judge' / (ref.replace('/', '-') + '.json'))
+
+
+def _rubric_file(ctx, ref):
+    phase, _, step_id = ref.partition('/')
+    p = (pathlib.Path(ctx['skill_root']) / 'engine' / 'flow' / 'node-spec' / 'rubrics'
+         / ('%s-%s.json' % (phase, step_id)))
+    return p if p.is_file() else None
+
+
+def render_judge_rubric(ctx, ref, view):
+    """judge 的 rubric.md：优先 rubric JSON（维度/权重/critical/verdict_rule/output_schema）。
+
+    ★ 2026-12-13 补验：原来只把 exit_criteria 的 id/desc 给 judge ⇒ rubric 里的
+      critical 维度与权重根本没进 judge 输入，`ec-soft-judge` 的「critical 判负即阻断」
+      无从判定（judge 也不可能产出 critical）。缺 rubric 文件时退回旧口径。
+    """
+    p = _rubric_file(ctx, ref)
+    if p:
+        try:
+            data = json.loads(read_text(p).lstrip('\ufeff'))
+        except Exception:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get('dimensions'), list):
+            lines = ['# judge rubric · %s（%s）' % (ref, data.get('rubric_id') or ''),
+                     '', '目的：%s' % (data.get('purpose') or ''), '',
+                     '逐条判定（critical=true 的维度判负 ⇒ critical=true 且 verdict=fail）：', '']
+            for d in data['dimensions']:
+                if not isinstance(d, dict):
+                    continue
+                lines.append('- %s（weight=%s，critical=%s）：%s' % (
+                    d.get('id'), d.get('weight'),
+                    'true' if d.get('critical') else 'false', d.get('desc')))
+            lines += ['', '判定规则：%s' % (data.get('verdict_rule') or ''), '',
+                      '证据要求：evidence 每条写成 `file:section`，必须能在产物原文中核到。']
+            schema = data.get('output_schema') if isinstance(data.get('output_schema'), dict) else {}
+            if schema:
+                lines += ['', '只输出一个 JSON（字段名与下面一致，无 markdown 包裹）：',
+                          json.dumps(schema, ensure_ascii=False, indent=2)]
+            return '\n'.join(lines), schema
+    lines = ['# judge rubric · %s' % ref, '',
+             '逐条判断 exit_criteria 是否真的达成（不只看文件存在）：'] + [
+        '- %s：%s' % (c.get('id'), c.get('desc')) for c in view['criteria']]
+    return '\n'.join(lines), {}
+
+
+def spec_judge_payload(ref, iid, answer, creds):
+    """把 judge 原始答案归一成 node-spec 口径（state-apply 只认顶层 verdict 字符串）。
+
+    ★ 2026-12-13 补验：driver 原落盘是 {"verdict": {...}} 嵌套结构，原样拷到
+      node-spec 路径会被 state-apply 判 `verdict 非法`。这里摊平并补齐四凭证。
+    """
+    ans = answer if isinstance(answer, dict) else {}
+    findings = ans.get('findings') if isinstance(ans.get('findings'), list) else []
+    verdict = str(ans.get('verdict') or '').lower()
+    if verdict not in ('pass', 'fail'):
+        verdict = 'fail'
+    critical = ans.get('critical')
+    if not isinstance(critical, bool):
+        # 旧口径（findings 按 exit_criteria 逐条）：fail 一律按 critical 处理，不静默放行
+        critical = (verdict == 'fail')
+    scores = ans.get('scores') if isinstance(ans.get('scores'), dict) else {}
+    if not scores and isinstance(ans.get('score'), (int, float)):
+        scores = {'overall': ans.get('score')}
+    evidence = ans.get('evidence') if isinstance(ans.get('evidence'), list) else []
+    if not evidence:
+        evidence = ['%s: %s' % (f.get('id'), str(f.get('reason'))[:200])
+                    for f in findings if isinstance(f, dict)]
+    reason = str(ans.get('reason') or '').strip()
+    if not reason:
+        bad = [f for f in findings if isinstance(f, dict) and not f.get('pass')]
+        reason = '；'.join('%s: %s' % (f.get('id'), str(f.get('reason'))[:80]) for f in bad) \
+            or ('judge verdict=%s' % verdict)
+    payload = {
+        'node': ref, 'iteration_id': iid,
+        'verdict': verdict, 'critical': bool(critical),
+        'reason': reason[:400], 'scores': scores, 'evidence': evidence[:12],
+        'judge': 'independent-agent', 'at': now_minute(),
+        'judged_at': creds.get('judged_at') or now_iso(),
+        'session_id': creds.get('session_id') or '',
+        'model': creds.get('model') or '',
+        'inputs_hash': creds.get('inputs_hash') or '',
+        'source': 'g4-driver/run_judge',
+    }
+    if findings:
+        payload['findings'] = findings
+    return payload
+
+
+def write_spec_judge(ctx, ref, answer, creds):
+    """driver 兼容落盘：归一化后写到 node-spec 固定路径（仅 --judge-nodes 命中时调用）。"""
+    if os.environ.get('STATE_APPLY_ROOT'):
+        # 隔离根下 node-spec 的 {engine} 仍指真实 skill 根 ⇒ 不写，避免污染真实 runtime
+        return None
+    p = spec_judge_path(ctx, ref)
+    write_json(p, spec_judge_payload(ref, ctx['iteration_id'], answer, creds))
+    return p
+
+
+def run_judge(ctx, ref, view, claude_exe, args):
+    """独立 judge：cwd 隔离 + 白名单输入；结论双落盘（driver 证据 + node-spec 固定路径）。"""
+    pack_path, pack = build_pack(ctx, ref, view, 'judge')
+    out_dir = pathlib.Path(ctx['out_dir'])
+    judge_dir = out_dir / 'judge'
+    judge_dir.mkdir(parents=True, exist_ok=True)
+    rubric_text, schema = render_judge_rubric(ctx, ref, view)
+    rubric_path = out_dir / 'packs' / (ref.replace('/', '-') + '-rubric.md')
+    rubric_path.parent.mkdir(parents=True, exist_ok=True)
+    rubric_path.write_text(rubric_text, encoding='utf-8')
+    # 入参白名单 + 隔离：只把 pack / rubric 拷进 judge 自己的 cwd（相对路径读取），
+    # 不给 state、不给 04 文档全文；judge 与 producer 是**两个独立进程**
+    judge_cwd = judge_dir / ref.replace('/', '-')
+    judge_cwd.mkdir(parents=True, exist_ok=True)
+    jpack = judge_cwd / 'pack.json'
+    jrubric = judge_cwd / 'rubric.md'
+    # ★ 2026-12-13 补验实测：非交互 judge **无法 Read cwd 之外的文件**（permission_denials）
+    #   ⇒ 把 pack.references 指向的产物/方案拷进 judge cwd，pack 内改写成相对路径。
+    inputs_dir = judge_cwd / 'inputs'
+    local_refs, local_artifact = [], ''
+    hint = str(pack.get('artifact_hint') or '')
+    for i, src in enumerate(pack.get('references') or []):
+        sp = pathlib.Path(src)
+        if not sp.is_file():
+            continue
+        rel = 'inputs/%02d-%s' % (i + 1, sp.name)
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+        (judge_cwd / rel).write_bytes(sp.read_bytes())
+        local_refs.append(rel)
+        if hint and sp.resolve() == pathlib.Path(hint).resolve():
+            local_artifact = rel
+    if local_refs:
+        pack['references'] = local_refs
+    pack['artifact_local'] = local_artifact
+    pack['judge_note'] = ('产物原文在 cwd 内的 artifact_local / references（相对路径）；'
+                          'cwd 之外的绝对路径一律读不到。')
+    write_json(jpack, pack)
+    jrubric.write_text(read_text(rubric_path), encoding='utf-8')
+    jres = spawn_agent(claude_exe, judge_prompt('pack.json', 'rubric.md', schema), str(judge_cwd),
+                       judge_dir / (ref.replace('/', '-') + '.log'),
+                       args.judge_timeout_sec, args.judge_model, JUDGE_DENY_TOOLS)
+    verdict = jres.get('answer') if jres.get('class') == 'ok' else None
+    # ★ 方案 A：judge 凭证四件（session_id / model / judged_at / inputs_hash）
+    creds = {'session_id': jres.get('session_id') or '',
+             'model': jres.get('model') or args.judge_model,
+             'judged_at': now_iso(),
+             'inputs_hash': sha256_pair(jpack, jrubric)}
+    write_json(judge_dir / (ref.replace('/', '-') + '.json'),
+               {'at': now_minute(), 'ref': ref, 'judged_at': creds['judged_at'],
+                'session_id': creds['session_id'], 'model': creds['model'],
+                'inputs_hash': creds['inputs_hash'],
+                'spawn': {'class': jres.get('class'), 'duration_ms': jres.get('duration_ms'),
+                          'deny_tools': JUDGE_DENY_TOOLS},
+                'verdict': verdict})
+    # ★ 2026-12-13 补验根因：node-spec 固定读 {engine}/runtime/m2b-gate1/runs/{iid}/judge/，
+    #   而 driver 落 runtime/<run_root>/runs/<run_id>/judge/ ⇒ slow 断言恒 skipped。
+    #   命中 --judge-nodes 时同一份结论归一化后再写一份到 node-spec 路径。
+    spec_path = write_spec_judge(ctx, ref, verdict, creds) if isinstance(verdict, dict) else None
+    return {'res': jres, 'verdict': verdict, 'spec_path': spec_path, 'creds': creds}
 
 
 # ── 审批摘要（附录 A6 · 22 字段）────────────────────────────────────────────
@@ -1202,43 +1378,15 @@ def main(argv=None):
         # ── 独立 judge（4.3）─────────────────────────────────────────────
         judge_refs = [x.strip() for x in args.judge_nodes.split(',') if x.strip()]
         if ref in judge_refs:
-            pack_path, pack = build_pack(ctx, ref, view, 'judge')
-            rubric_path = out_dir / 'packs' / (ref.replace('/', '-') + '-rubric.md')
-            rubric_path.parent.mkdir(parents=True, exist_ok=True)
-            rubric_path.write_text(
-                '\n'.join(['# judge rubric · %s' % ref, '',
-                           '逐条判断 exit_criteria 是否真的达成（不只看文件存在）：'] +
-                          ['- %s：%s' % (c.get('id'), c.get('desc')) for c in view['criteria']]),
-                encoding='utf-8')
-            judge_cwd = out_dir / 'judge' / ref.replace('/', '-')
-            judge_cwd.mkdir(parents=True, exist_ok=True)
-            # 入参白名单 + 隔离：只把 pack / rubric 拷进 judge 自己的 cwd（相对路径读取），
-            # 不给 state、不给 04 文档全文；judge 与 producer 是**两个独立进程**
-            jpack = judge_cwd / 'pack.json'
-            jrubric = judge_cwd / 'rubric.md'
-            write_json(jpack, pack)
-            jrubric.write_text(read_text(rubric_path), encoding='utf-8')
-            jres = spawn_agent(claude_exe, judge_prompt('pack.json', 'rubric.md'), str(judge_cwd),
-                               out_dir / 'judge' / (ref.replace('/', '-') + '.log'),
-                               args.judge_timeout_sec, args.judge_model,
-                               JUDGE_DENY_TOOLS)
-            verdict = jres.get('answer') if jres.get('class') == 'ok' else None
-            # ★ 方案 A：judge 凭证四件（session_id / model / judged_at / inputs_hash）
-            write_json(out_dir / 'judge' / (ref.replace('/', '-') + '.json'),
-                       {'at': now_minute(), 'ref': ref,
-                        'judged_at': now_iso(),
-                        'session_id': jres.get('session_id') or '',
-                        'model': jres.get('model') or args.judge_model,
-                        'inputs_hash': sha256_pair(jpack, jrubric),
-                        'spawn': {
-                            'class': jres.get('class'), 'duration_ms': jres.get('duration_ms'),
-                            'deny_tools': JUDGE_DENY_TOOLS},
-                        'verdict': verdict})
+            jr = run_judge(ctx, ref, view, claude_exe, args)
+            jres, verdict = jr['res'], jr['verdict']
             summary['judges'].append({'ref': ref, 'class': jres.get('class'),
-                                      'verdict': (verdict or {}).get('verdict')})
+                                      'verdict': (verdict or {}).get('verdict'),
+                                      'spec_json': str(jr['spec_path'] or '')})
             summary['soft_assertions'][ref] = (verdict or {}).get('verdict') or 'unknown'
             events.emit('judge_done', ref=ref, klass=jres.get('class'),
-                        verdict=(verdict or {}).get('verdict'))
+                        verdict=(verdict or {}).get('verdict'),
+                        spec_json=str(jr['spec_path'] or ''))
             if jres.get('class') != 'ok' or not isinstance(verdict, dict):
                 summary['failed'].append({'ref': ref, 'kind': 'judge-' + str(jres.get('class')),
                                           'detail': str(jres.get('detail'))[:200]})

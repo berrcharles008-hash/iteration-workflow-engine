@@ -88,6 +88,7 @@
 | 2026-12-12（补） | **门后 04 方案 B 补 Exit**：B-1 定级为环境/模型层缺陷（非引擎缺陷，spike 6/6 已证通道可用）；停派 worker，Agent 手工补码 11/11 文件（10 清单 + 1 必需 MPA 入口 ts），`npm run build` rc=0、`tsc --noEmit` 0 错误、`step-1-6`/`step-3-team-code`/`step-7-code-review` 已推进（state v44）；4.5 维持「未达成」（手工补码不构成无人值守证据）。新增认知：MPA 入口 = html + `src/entry/cis/*.ts` 成对，否则页面不进打包（`build/webpack.entry.js:27`） |
 | 2026-12-12（补 2） | **B-1 判据硬化（方案 B′ 前半）**：查实 team-code 的 3 条判据只验 manifest（且 manifest 的 `change_set=svn` 取自整个工作副本），叠加 `worker_prompt`「只准写 1 个文件」⇒ 写一份 manifest 即可全过 = CR-1 假绿根因。新增 `scripts/check-added-files.py`（按任务清单 ADDED 行逐个 `file_exists`，基准目录自动探测）+ 白名单 + node-spec 增 `ec-added-files` 判据（3→4）。自测：正向 rc=0、负向 rc=1、部署面 4 判据全 pass；回归 115/116（T20c 既有）。**真跑未做**：本迭代 11 文件已由手工补码落地，重跑要么假绿要么覆盖已交付实现 ⇒ 4.5 须在干净样本上验 |
 | 2026-12-12（补 3） | **B-1 关闭（选项 2）**：用户拍板不在本迭代补真跑——判据硬化已生效，4.5 改为**下个真实迭代自然取证**（每次 `step-3-team-code` 都会执行 `ec-added-files`，无需专门造样本）；4.5 维持「未达成」不改判；`blocker-rm B-1`（state v44→v45）。遗留判据：若下个迭代该判据在 worker 模式下失败 ⇒ 证明单文件约束无法承载多文件节点，直接转方案 B（拆节点） |
+| 2026-12-13（补验） | **ec-soft-judge 真跑补验**：对 2026-12-13-002 已归档样本只读补跑（assert_scope=R-control，未改 state）；04/step-1-task-list 与 05/step-4-output 均 pass；judge=group/glm-5.3[1m] ≠ worker、四凭证齐；engine_patch=true（g4-driver 186 行，diff 见 runtime/m2b-b4/runs/G4-SOFTJUDGE-2026-12-13-002/engine-patch.diff）；独立补验，不参与 consecutive_count/current_streak。**无需四侧回流**：g4 不在部署面（`sync-skills.ps1` 同步项不含 `tools/gate`，0003 项目 skill 亦无 `tools/` 副本）⇒ 只在本仓库提交 |
 
 ---
 
