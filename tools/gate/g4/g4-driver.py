@@ -625,7 +625,8 @@ def worker_prompt(pack_path, pack):
             if h not in heads:
                 heads.append(h)
     if heads:
-        lines.append('判据要求**逐字**包含以下标题（一字不能改，如「## 一、」不合格）：')
+        lines.append('判据要求以下字符串**逐字出现在某个 Markdown 标题行里**'
+                     '（可加前后缀，如 `### AC-1 …`；写成正文不算）：')
         for h in heads:
             lines.append('  - %s' % h)
     # ★ 2026-12-13 实跑：任务清单缺 `| ADDED |` 行 ⇒ 下游 step-3-team-code 的
