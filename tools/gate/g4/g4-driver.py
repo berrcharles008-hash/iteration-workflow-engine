@@ -499,6 +499,41 @@ def parse_added_paths(ctx):
     return out
 
 
+def node_spec_criteria_args(engine_root, ref):
+    """从 node-spec YAML 取每条判据的 `args`（至少 headings）。
+
+    ★ 2026-12-13 实跑：`resume --assert` 的 JSON **不含 args** ⇒ pack 里 args 为空、
+      「逐字标题」交底落空（worker 写「## 一、审查结论」）。判据的机械约束只能从
+      node-spec 原文取。
+    """
+    phase, _, step_id = ref.partition('/')
+    p = pathlib.Path(engine_root).joinpath(*NODE_SPEC_ROOT) / phase / (step_id + '.yaml')
+    if not p.is_file():
+        return {}
+    out, cur, in_args, in_heads = {}, '', False, False
+    for raw in read_text(p).splitlines():
+        line = raw.rstrip()
+        m_id = re.match(r'^\s*-\s*id:\s*"?([^"\s]+)"?', line)
+        if m_id:
+            cur = m_id.group(1)
+            out[cur] = {}
+            in_args = in_heads = False
+            continue
+        if not cur:
+            continue
+        if re.match(r'^\s*args:\s*$', line):
+            in_args, in_heads = True, False
+            continue
+        if in_args:
+            if re.match(r'^\s*[A-Za-z0-9_]+:\s*', line) and not line.lstrip().startswith('-'):
+                in_heads = line.strip().startswith('headings:')
+                continue
+            m_item = re.match(r'^\s*-\s*"?([^"]+?)"?\s*$', line)
+            if m_item and in_heads:
+                out[cur].setdefault('headings', []).append(m_item.group(1).strip())
+    return out
+
+
 def build_pack_references(ctx, artifact_path):
     """worker 的**参考文件白名单**（pack 自身另算），≤3 条，只给判定必需的。"""
     refs = []
@@ -518,6 +553,7 @@ def build_pack_references(ctx, artifact_path):
 def build_pack(ctx, ref, view, mode):
     phase, step_id = ref.split('/', 1)
     artifact_path = resolve_spec_path(ctx, node_spec_artifact(ctx.get('engine_root', ''), ref))
+    spec_args = node_spec_criteria_args(ctx.get('engine_root', ''), ref)
     pack = {
         'pack_version': 1,
         'mode': mode,
@@ -535,7 +571,7 @@ def build_pack(ctx, ref, view, mode):
              'result': c.get('result'), 'evidence': c.get('evidence'),
              # ★ 2026-12-13 首跑实证：只给 desc 时 worker 写「## 一、结论摘要」，
              #   而断言逐字要求 `## 结论摘要` ⇒ 机械约束（headings 等）必须原样交底。
-             'args': c.get('args') or {}}
+             'args': c.get('args') or spec_args.get(c.get('id')) or {}}
             for c in (view.get('criteria') or [])
         ],
         'rules': [
