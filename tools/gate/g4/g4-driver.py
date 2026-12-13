@@ -532,7 +532,10 @@ def build_pack(ctx, ref, view, mode):
         'write_allow': ([artifact_path] if artifact_path else []) + parse_added_paths(ctx),
         'exit_criteria': [
             {'id': c.get('id'), 'desc': c.get('desc'), 'tier': c.get('tier'),
-             'result': c.get('result'), 'evidence': c.get('evidence')}
+             'result': c.get('result'), 'evidence': c.get('evidence'),
+             # ★ 2026-12-13 首跑实证：只给 desc 时 worker 写「## 一、结论摘要」，
+             #   而断言逐字要求 `## 结论摘要` ⇒ 机械约束（headings 等）必须原样交底。
+             'args': c.get('args') or {}}
             for c in (view.get('criteria') or [])
         ],
         'rules': [
@@ -571,6 +574,15 @@ def worker_prompt(pack_path, pack):
     lines.append('可写文件白名单（只有这些，禁止创建/修改其它任何文件）：')
     for a in allow:
         lines.append('  - %s' % a)
+    heads = []
+    for c in (pack.get('exit_criteria') or []):
+        for h in ((c.get('args') or {}).get('headings') or []):
+            if h not in heads:
+                heads.append(h)
+    if heads:
+        lines.append('判据要求**逐字**包含以下标题（一字不能改，如「## 一、」不合格）：')
+        for h in heads:
+            lines.append('  - %s' % h)
     lines += [
         '硬约束（违反即判失败，driver 会核文件时间戳与数量）：',
         '  1) 只准写上面「可写白名单」里的文件；写其它文件 = 越界，本轮判失败。',
