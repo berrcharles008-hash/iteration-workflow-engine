@@ -583,6 +583,11 @@ def worker_prompt(pack_path, pack):
         lines.append('判据要求**逐字**包含以下标题（一字不能改，如「## 一、」不合格）：')
         for h in heads:
             lines.append('  - %s' % h)
+    # ★ 2026-12-13 实跑：任务清单缺 `| ADDED |` 行 ⇒ 下游 step-3-team-code 的
+    #   ec-added-files 直接 rc=2（0 个 ADDED 视为配置错误），且写面只剩 manifest、worker 写不出文件。
+    if str(pack.get('node_ref')) == '04/step-1-task-list':
+        lines.append('本清单**必须**含变更清单表，每行写成：`| ADDED | `<相对项目根的路径>` |`'
+                     '（或 `| MODIFIED | `<路径>` |`）；格式不符会让下游编码节点判失败。')
     lines += [
         '硬约束（违反即判失败，driver 会核文件时间戳与数量）：',
         '  1) 只准写上面「可写白名单」里的文件；写其它文件 = 越界，本轮判失败。',
