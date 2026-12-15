@@ -3,7 +3,7 @@
 > 状态：**规划稿 v3（定位修订：实验清单，非交付承诺）**
 > 下游：M1 接口契约已出稿 → [`m1-resume-contract.md`](m1-resume-contract.md)
 > 评审：**已按 v1 清单修订，待复审** → [`engine-evolution-review-kit.md`](engine-evolution-review-kit.md)
-> 建立：2026-12-02｜最后更新：2026-12-11（里程碑状态同步：Gate 3 条件通过、`consecutive_count=3` 达成）
+> 建立：2026-12-02｜最后更新：2026-12-14（批次 4 完成状态同步：4.5 干净样本 2026-12-13 达成、`engine_patch=false`）
 > 来源：用户判断「AI coding 的重点是自主 loop 闭环，迭代工作流不该停留在 skill 形态」
 > 范围：演进假设与投资顺序 + 验证闭环机制；**不是必须完成的路线承诺**
 > 不涉及：具体实施细节（见下游契约）、LoopForge 平台版能力移植（见 `run-health-scoring.md` §5）
@@ -161,7 +161,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | **M3** | 自愈 / 自改写 | **研究假设，不排期** | 需单独立项与证据 | 未估算 | §5 M3 |
 | **M4** | 阶段消失 | **研究方向** | 不排期 | 未估算 | §5 M4 |
 
-> **里程碑状态（2026-12-11 更新）**：M1=done（试点 3/3，Go/No-Go=继续评估 M2a；M1-BACKFLOW=done）；M2a=done（GO）；M2b=Gate 0 Go；**Gate 1=Go**（13 必检 / 41 判据，`consecutive_count=1`）；**Gate 2=Go**（17 必检 / 52 判据，`consecutive_count=2`，见 `design/m2b-gate2-result-2026-12-08.md`）；**Gate 3 = conditionally-go（2026-12-09）**——样本 `2026-12-08-003-字段映射写面` 17 节点 / 52 判据全 pass，窗口内修 `#103` ⇒ `engine_patch=true`，用户裁定不计 clean，`consecutive_count` 保持 2；**补跑 clean 样本达成毕业判据（2026-12-09）**——`2026-12-09-001-同步日志只读接口`（`SR-GC-…-1`，`engine_patch=false`）⇒ **`consecutive_count=3`**；Gate 4 SQL 面当时未立项（同日 15:45 收口，conditionally-go）；**2026-12-11 拍板**：范围收缩 04→05 单区段、写面记 conditionally-go、最小 headless 排批次 4、`#105` 入批次 1；**2026-12-11 全量已批准**（Q1–Q6，Gate 4 收口后），见 `design/m2b-full-scope-decision-2026-12-11.md`。
+> **里程碑状态（2026-12-14 更新）**：M1=done（试点 3/3，Go/No-Go=继续评估 M2a；M1-BACKFLOW=done）；M2a=done（GO）；M2b=Gate 0 Go；**Gate 1=Go**（13 必检 / 41 判据，`consecutive_count=1`）；**Gate 2=Go**（17 必检 / 52 判据，`consecutive_count=2`，见 `design/m2b-gate2-result-2026-12-08.md`）；**Gate 3 = conditionally-go（2026-12-09）**——样本 `2026-12-08-003-字段映射写面` 17 节点 / 52 判据全 pass，窗口内修 `#103` ⇒ `engine_patch=true`，用户裁定不计 clean，`consecutive_count` 保持 2；**补跑 clean 样本达成毕业判据（2026-12-09）**——`2026-12-09-001-同步日志只读接口`（`SR-GC-…-1`，`engine_patch=false`）⇒ **`consecutive_count=3`**；Gate 4 SQL 面当时未立项（同日 15:45 收口，conditionally-go）；**2026-12-11 拍板**：范围收缩 04→05 单区段、写面记 conditionally-go、最小 headless 排批次 4、`#105` 入批次 1；**2026-12-11 全量已批准**（Q1–Q6，Gate 4 收口后），见 `design/m2b-full-scope-decision-2026-12-11.md`；**批次 4=完成（2026-12-13）**——4.5 干净样本 `2026-12-13-002`（`SR-G5-2026-12-13-002-1`，`engine_patch=false` / `reset_count=0`）。
 
 > **工期口径**：只对已立项范围有效；M3/M4 不给交付工期。任何“必须完成”的表述都不成立。
 
@@ -278,7 +278,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 
 > M2b 是**条件启动**，不是交付承诺；Gate 1 已 Go（结果与残留见 `design/m2b-gate1-result-2026-12-08.md`，含人日未计量、slow 证据拼接、checkpoint 未项目化三项待 Gate 2 修）；
 > Gate 2 已估（estimated 5.00 / measured 1.60，双行制 ≤7）；Gate 3 条件通过、补跑 clean 样本使 `consecutive_count=3` 达成毕业判据；
-> **M2b 全量已批准（2026-12-11）**——Gate 4 收口后完成裁定/估时/批准（`design/m2b-full-scope-decision-2026-12-11.md`），后续只剩批次 4 实施。
+> **M2b 全量已批准（2026-12-11）**——Gate 4 收口后完成裁定/估时/批准（`design/m2b-full-scope-decision-2026-12-11.md`）；**批次 4 已完成（2026-12-13）**，04→05 单区段无人值守跑通（`SR-G5-2026-12-13-002-1`）。
 
 **剩余批次与决策（2026-12-11 拍板）**
 
@@ -287,7 +287,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 | 1 | 工具债：`#104` checkpoint 路径 + 新文件假绿、`#105` N/A 跳过 slow、`#110` append-steps 校验 mandatory、证据层口径入 Gate 模板 | 无 | 2–3 人日 | **完成（2026-12-11）**：1.1–1.6 全落地，A6=0 |
 | 2 | Gate 4 SQL 面：3 个 SQL node-spec + SQL 样本 + 红线 S-1..S-4 | 批次 1 | 4–6 人日 | **完成（conditionally-go，2026-12-11）**：2.1/2.2/2.3/2.4 全落地；SQL 面首次真跑全 pass，窗口内 1 次 engine patch |
 | 3 | 全量范围裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | **完成（2026-12-11）**：Q1–Q6 批准，范围 A，增量预算 12 人日 P50 |
-| 4 | 最小 headless driver：复用 `tools/session-hub/runner.js` + `tools/gate/g1/g1-driver.py`，只打通 04→05 自动推进 + 1 个人审点 STOP + 审批摘要 | 批次 3 裁定 | 9–12（P50 9.0 / P80 12.0；12-03 草案 12–18 已重估） | **部分完成（2026-12-12）**：4.1–4.4 达成（`tools/gate/g4/g4-driver.py`）；4.5 未达成（worker 输出契约不成立） |
+| 4 | 最小 headless driver：复用 `tools/session-hub/runner.js` + `tools/gate/g1/g1-driver.py`，只打通 04→05 自动推进 + 1 个人审点 STOP + 审批摘要 | 批次 3 裁定 | 9–12（P50 9.0 / P80 12.0；12-03 草案 12–18 已重估） | **完成（2026-12-13）**：4.1–4.5 全达成（`tools/gate/g4/g4-driver.py`）；4.5 以干净样本 `2026-12-13-002` 达成（`SR-G5-2026-12-13-002-1`，`engine_patch=false` / `reset_count=0`） |
 
 > 事项级进度、完成判据与证据见唯一台账 [`m2b-batch-tracker.md`](m2b-batch-tracker.md)。
 
@@ -300,7 +300,7 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 零产物 ⇒ **4.5 未达成**，`segment-runs.csv` 记 `fail`、`engine_patch=true`（窗内 2 次工具修复）。
 **门后 04 处置（2026-12-12 补）**：B-1 定级为环境/模型层缺陷（非引擎缺陷），停止派 worker，改 Agent 手工补码——
 11/11 文件落盘（10 个清单文件 + 1 个必需 MPA 入口 ts）、`npm run build` rc=0、`tsc --noEmit` 0 错误，业务侧 04 已闭合；
-但**手工补码不是无人值守证据，4.5 维持「未达成」**，批次 4 仍未达完成判据。
+但**手工补码不是无人值守证据，4.5 维持「未达成」**，批次 4 仍未达完成判据（★ 2026-12-13 已改判，见下「批次 4 收口」）。
 结论：headless 的瓶颈不在 spawn 通道，而在**模型对长任务输出契约的遵守度 + 节点粒度**；
 处置 A（换模型/收紧约束重跑）/ B（拆子任务）/ C（降级为人机协作）见 `design/m2b-batch4-result-2026-12-12.md` §五。
 衍生改进项：MPA 入口须按 **html + `src/entry/cis/*.ts` 成对**登记（`build/webpack.entry.js:27` 只扫 `src/entry`）。
@@ -313,6 +313,8 @@ M3 及之后任何涉及引擎自改的动作，一律走 `engine/governance/evo
 **拍板（2026-12-12，选项 2）**：本迭代不补真跑，4.5 维持「未达成」；改由**下个真实迭代自然取证**
 （`ec-added-files` 每次都会执行）。若下个迭代该判据在 worker 模式下失败 ⇒ 直接转方案 B（拆节点）。
 `B-1` 已 `blocker-rm` 关闭（根因已定位并加固）。
+
+**批次 4 收口（2026-12-13）**：4.1–4.5 **全达成**。4.5 以干净样本 `2026-12-13-002-同步执行框架L2文档` 取得：04→05 全节点自动推进、人工介入仅 `04/step-1-6` 一次、worker 26.9–47.7 s/节点、`engine_patch=false` / `reset_count=0`（`SR-G5-2026-12-13-002-1`）；前序 `2026-12-13-001` 因窗口内 6 次引擎改动记 conditionally。披露：`ec-soft-judge` 仍为 `not_run`（slow 未启用）；driver 已补 `complexity_actual` 回填（`d4d25fc`）。事项级证据见 [`m2b-batch-tracker.md`](m2b-batch-tracker.md) §批次 4。
 
 ---
 

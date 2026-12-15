@@ -13,7 +13,7 @@
 | 1 | 工具债清算 | 无 | 2–3 人日 | **完成**（2026-12-11） |
 | 2 | Gate 4 SQL 面 | 批次 1 | 4–6 人日 | **完成（conditionally-go，2026-12-11）**：2.1/2.2/2.3/2.4 全落地；SQL 面首次真跑全 pass，但因窗口内修慢命令白名单记 `engine_patch=true` |
 | 3 | 全量裁定 + 估时 + 批准 | 批次 2 | 0.5–1 人日 | **完成**（2026-12-11）：Q1–Q6 已批准；范围 = A（04→05）；增量预算 12 人日 P50（推荐包 10.0 / P80 13.5） |
-| 4 | 最小 headless driver | 批次 3 裁定 | 9–12 人日（P50 9.0 / P80 12.0，已重估） | **部分完成（2026-12-12）**：4.1–4.4 达成、4.5 未达成（worker 输出契约不成立）；门后 04 已按方案 B 手工补码闭合（11/11 文件、构建+类型双绿），但不构成 4.5 证据；`design/m2b-batch4-result-2026-12-12.md` |
+| 4 | 最小 headless driver | 批次 3 裁定 | 9–12 人日（P50 9.0 / P80 12.0，已重估） | **完成（2026-12-13）**：4.1–4.5 全达成；4.5 以干净样本 `2026-12-13-002` 取得 `engine_patch=false` / `reset_count=0` 的一次 `04→05` 通跑（`SR-G5-2026-12-13-002-1`）；12-12 失败与方案 B 手工补码留痕见 `design/m2b-batch4-result-2026-12-12.md` |
 
 ## 批次 1：工具债清算
 
@@ -160,3 +160,5 @@
 | 2026-12-13 | **4.5 复验（方案 A）**：换 worker 模型（group/deepseek-v4.1-flash）把单节点从 22.5 min 压到 29–66 s；工具黑名单补 `PowerShell`；样本 `2026-12-13-001` 走完 04→05，人工介入仅 1 次 `04/step-1-6`；窗口内 6 次引擎改动 + 3 次 reset + 1 次 state 回滚 ⇒ 记 conditionally，不计 clean |
 | 2026-12-13（补） | **4.5 干净复跑达成**：新样本 `2026-12-13-002`，冻结 HEAD `4d44d83`，04→05 全自动、人工介入仅 `04/step-1-6`、`engine_patch=false`/`reset_count=0`；`SR-G5-2026-12-13-002-1`。披露：driver 无 `complexity_actual` 回填能力（该节点需预置后续跑） |
 | 2026-12-13（补 2） | `complexity_actual` 回填能力补齐（`d4d25fc`）：worker 按 complexity-scoring 判定、driver 校验后经 state-apply 落盘；夹具 `T-COMPLEXITY` 通过。另完成 `.codex` 窄口径对齐（6 脚本 + node-spec，state 回归 110/111→116/116、node-spec 22/0、门禁 134/134）；`.claude`/`.agents` 留给 `2026-12-10-003-引擎副本对齐` 收口 |
+| 2026-12-14 | **状态同步（非行为变更）**：总览表批次 4 由「部分完成（2026-12-12）」改为「完成（2026-12-13）」，与 §批次 4 完成判据行对齐；证据不变（`SR-G5-2026-12-13-002-1`，`engine_patch=false` / `reset_count=0`） |
+| 2026-12-14 | **介入计量接线（迭代 `2026-12-14-003`）**：`tools/gate/g4/g4-driver.py` 增 `emit_intervention_request` / `emit_intervention_resolve` / `Heartbeat`（STOP、批准、长任务三钩子，全 fail-open）；隔离夹具 17/17 PASS；`interventions.csv` 由手工 2 行转为每次区段自动落账 |

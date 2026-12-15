@@ -48,6 +48,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 
 SCHEDULED_GATE_REFS = {'04/step-1-6-user-confirm'}
@@ -190,6 +191,159 @@ class State(object):
 
     def step_na(self, step_id, reason):
         return self.call('step-na', '--id', step_id, '--reason', reason)
+
+
+# ── 闭环指标落账（2026-12-14 · P0.3 管道已存在；驱动只负责调用，全部 fail-open）──
+def _human_minutes_between(start_minute, end_minute):
+    """两个 `YYYY-MM-DDTHH:MM` 之间的整数分钟；解析失败 / 负值 / 跨日 >1440 ⇒ None。"""
+    fmt = '%Y-%m-%dT%H:%M'
+    try:
+        a = datetime.datetime.strptime(str(start_minute or '').strip(), fmt)
+        b = datetime.datetime.strptime(str(end_minute or '').strip(), fmt)
+    except Exception:
+        return None
+    minutes = int(round((b - a).total_seconds() / 60.0))
+    if minutes < 0 or minutes > 1440:
+        return None
+    return minutes
+
+
+def emit_intervention_request(events, st, ctx, ref, run_id, at=''):
+    """人审点 STOP 时登记一条 blocking 介入；失败只记事件，不改退出码。"""
+    iid = str(ctx.get('iteration_id') or '')
+    phase, _, step = str(ref).partition('/')
+    asked = at or now_minute()
+    data = {
+        'intervention_id': 'INT-%s-%s-%s' % (iid, run_id, step or ref),
+        'iteration_id': iid,
+        'phase': phase,
+        'step_id': step or ref,
+        'origin': 'driver',
+        'blocking': True,
+        'type': 'approval',
+        'requested_at': asked,
+        'resolved_at': '',
+        'human_minutes': '',
+        'resolution': '',
+        'channel': 'g4-driver',
+        'scheduled_gate': True,
+    }
+    path = pathlib.Path(ctx['out_dir']) / 'intervention-request.metrics.json'
+    try:
+        write_json(path, data)
+        rc, out, err = st.call('intervention-request', '--file', str(path))
+    except Exception as exc:  # noqa: BLE001
+        rc, out, err = 1, '', str(exc)
+    if rc != 0:
+        events.emit('intervention_failed', kind='request', rc=rc,
+                    detail=((out or '') + (err or ''))[:200])
+        return False
+    if 'ALREADY REQUESTED' in ((out or '') + (err or '')):
+        events.emit('intervention_already', intervention_id=data['intervention_id'])
+        return True
+    events.emit('intervention_requested', intervention_id=data['intervention_id'],
+                requested_at=asked, text=(out or '').strip()[:160])
+    return True
+
+
+def emit_intervention_resolve(events, st, ctx, ref, run_id, by='', quote=''):
+    """批准后用 request 的 `at` 算 human_minutes 并回填；算不出写 unknown（禁 0）。"""
+    iid = str(ctx.get('iteration_id') or '')
+    phase, _, step = str(ref).partition('/')
+    asked = ''
+    try:
+        asked = str(json.loads(read_text(pathlib.Path(ctx['out_dir']) / 'intervention-request.json'))
+                    .get('at') or '')
+    except Exception:
+        asked = ''
+    resolved = now_minute()
+    minutes = _human_minutes_between(asked, resolved)
+    data = {
+        'intervention_id': 'INT-%s-%s-%s' % (iid, run_id, step or ref),
+        'iteration_id': iid,
+        'resolved_at': resolved,
+        'human_minutes': minutes if minutes is not None else 'unknown',
+        'resolution': ('approved: %s' % (quote or by or 'ide')).strip(),
+        'channel': 'g4-driver',
+    }
+    path = pathlib.Path(ctx['out_dir']) / 'intervention-resolve.metrics.json'
+    try:
+        write_json(path, data)
+        rc, out, err = st.call('intervention-resolve', '--file', str(path))
+    except Exception as exc:  # noqa: BLE001
+        rc, out, err = 1, '', str(exc)
+    if rc != 0:
+        events.emit('intervention_failed', kind='resolve', rc=rc,
+                    detail=((out or '') + (err or ''))[:200])
+        return False
+    events.emit('intervention_resolved', intervention_id=data['intervention_id'],
+                human_minutes=data['human_minutes'], text=(out or '').strip()[:160])
+    return True
+
+
+class Heartbeat(object):
+    """长任务活动心跳：每 interval 秒追加一条 activity；异常一律 fail-open。"""
+
+    def __init__(self, events, st, ctx, ref, command_id, interval=60):
+        self.events = events
+        self.st = st
+        self.ctx = ctx
+        self.ref = ref
+        self.command_id = command_id
+        self.interval = interval
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self):
+        if self.interval <= 0:
+            return
+        self._thread = threading.Thread(target=self._loop, name='g4-heartbeat', daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout=5):
+        """停心跳并**等线程退出**。
+
+        ★ 2026-12-15（迭代 2026-12-14-003 · D-1）：原实现只 `set()` 不 `join()` ⇒
+          已在执行的那一拍 `beat()` 会在 `stop()` 返回后补写 1 条 activity
+          （实测 spawn 返回时 6 条 → +1.2s 后 7 条），使 `segment-runs` 的 `stalled`
+          判定被晚到一拍的心跳延后最多一个 interval。join 超时不致命（daemon 线程随进程退出）。
+        """
+        self._stop.set()
+        t = self._thread
+        if t is not None and t.is_alive():
+            try:
+                t.join(timeout)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def beat(self):
+        phase, _, step = str(self.ref).partition('/')
+        stamp = now_iso()
+        data = {
+            'ts': stamp,
+            'iteration_id': str(self.ctx.get('iteration_id') or ''),
+            'phase': phase,
+            'step_id': step or self.ref,
+            'kind': 'worker',
+            'command_id': self.command_id,
+            'last_progress_at': stamp,
+            'detail': 'g4-driver worker running',
+        }
+        path = pathlib.Path(self.ctx['out_dir']) / 'activity.metrics.json'
+        try:
+            write_json(path, data)
+            rc, out, err = self.st.call('activity-record', '--file', str(path))
+        except Exception as exc:  # noqa: BLE001
+            rc, out, err = 1, '', str(exc)
+        if rc != 0:
+            self.events.emit('activity_failed', rc=rc,
+                             detail=((out or '') + (err or ''))[:200])
+            return False
+        return True
+
+    def _loop(self):
+        while not self._stop.wait(self.interval):
+            self.beat()
 
 
 def assert_view(payload):
@@ -381,7 +535,8 @@ def extract_json(text):
         return None
 
 
-def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model='', deny_tools=''):
+def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model='', deny_tools='',
+                heartbeat=None):
     """spawn 一个非交互子 Agent；返回分类结果。
 
     ★ 2026-12-11 实测修正：原来用「日志 fd 直写 + exit 后读文件」会偶发读到不完整末尾
@@ -408,6 +563,11 @@ def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model='', deny_t
     except Exception as exc:
         return {'class': 'spawn-error', 'detail': str(exc)[:240], 'duration_ms': 0}
     timed_out = False
+    if heartbeat is not None:
+        try:
+            heartbeat.start()
+        except Exception:
+            pass
     try:
         out, _ = proc.communicate(timeout=timeout_sec)
     except subprocess.TimeoutExpired:
@@ -417,6 +577,12 @@ def spawn_agent(claude_exe, prompt, cwd, log_path, timeout_sec, model='', deny_t
             out, _ = proc.communicate(timeout=30)
         except Exception:
             out = b''
+    finally:
+        if heartbeat is not None:
+            try:
+                heartbeat.stop()
+            except Exception:
+                pass
     text = (out or b'').decode('utf-8', 'replace') if isinstance(out, bytes) else (out or '')
     try:
         pathlib.Path(log_path).write_text(text, encoding='utf-8')
@@ -1128,6 +1294,10 @@ def main(argv=None):
         write_json(store, cur)
         events.emit('approval_recorded', by=args.approve_by, quote=args.approve_quote,
                     store=str(store))
+        emit_intervention_resolve(events, st,
+                                  {'iteration_id': iid, 'out_dir': str(out_dir)},
+                                  '04/step-1-6-user-confirm', run_id,
+                                  by=args.approve_by, quote=args.approve_quote)
         if args.approve_only:
             print('[g4] 批准已登记: by=%s store=%s（未推进节点）' % (args.approve_by, store))
             return 0
@@ -1301,6 +1471,7 @@ def main(argv=None):
                 })
                 events.emit('stop', ref=ref, kind='scheduled_gate',
                             approval=str(approval_path))
+                emit_intervention_request(events, st, ctx, ref, run_id, at=now_minute())
                 summary['stopped_at'] = ref
                 summary['stop_kind'] = 'scheduled_gate'
                 rc = 10
@@ -1333,8 +1504,10 @@ def main(argv=None):
             log_path = out_dir / 'logs' / (ref.replace('/', '-') + '.log')
             deny = args.worker_deny_tools or (
                 WORKER_DENY_TOOLS_04 if node_phase == '04' else WORKER_DENY_TOOLS_05)
+            hb = Heartbeat(events, st, ctx, ref, command_id=run_id)
             res = spawn_agent(claude_exe, worker_prompt(pack_path, pack), str(root),
-                              log_path, args.worker_timeout_sec, args.worker_model, deny)
+                              log_path, args.worker_timeout_sec, args.worker_model, deny,
+                              heartbeat=hb)
             events.emit('worker_done', ref=ref, **{k: v for k, v in res.items() if k != 'answer'})
             summary['workers'].append({'ref': ref, 'result': res.get('class'),
                                        'duration_ms': res.get('duration_ms'),
