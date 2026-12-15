@@ -12,6 +12,7 @@ const fs = require('fs');
 const https = require('https');
 const path = require('path');
 const ledger = require('./notify-ledger');   // REQ-009b：台账读写层
+const portGuard = require('./qqbot-port.js');  // ★ REQ-031：端口归属校验
 
 function loadCreds() {
   if (process.env.QQ_BOT_APPID && process.env.QQ_BOT_SECRET && process.env.QQ_BOT_OPENID) {
@@ -55,11 +56,25 @@ async function send(content, token) {
 
 // ★ FIX-17：统一发送出口 —— 先请求合并服务的 /notify（复用其长连接 token），
 // 服务不可用（未启动 / 端口不通 / 非 200）时返回 ok:false，由调用方回退直发。
-function tryViaService(content, extra) {
+async function tryViaService(content, extra) {
   const http = require('http');
+  // ★ REQ-031（2026-12-15）：端口归属校验（层1 同步 + 层2 异步）—— 取代原「静默回退 18765」。
+  //   本函数返回 Promise ⇒ 可 await；失败时返回 {ok:false, reason:'PORT_OWNER'}，由调用方 exit(5)。
+  let portInfo;
+  try {
+    portInfo = portGuard.resolvePortSync({ cfgDir: __dirname });
+    if (portInfo.source === 'config' && portInfo.projectId) {
+      const v = await portGuard.verifyHealthOwner(portInfo.port, portInfo.projectId);
+      if (!v.ok) return { ok: false, reason: 'PORT_OWNER', portReason: v.reason, remote: v.remote || '', raw: 'port-owner: ' + v.reason };
+    }
+  } catch (e) {
+    if (e instanceof portGuard.PortOwnerError) {
+      return { ok: false, reason: 'PORT_OWNER', portReason: e.reason, hint: e.hint || '', raw: 'port-owner: ' + e.reason };
+    }
+    return { ok: false, reason: 'PORT_OWNER', portReason: 'UNEXPECTED', hint: String(e && e.message || e), raw: 'port-owner: UNEXPECTED' };
+  }
+  const port = portInfo.port;
   return new Promise((resolve) => {
-    let port = 18765;
-    try { port = JSON.parse(fs.readFileSync(path.join(__dirname, 'daemon.config.json'), 'utf8')).listenPort || 18765; } catch (e) {}
     // ★ FIX-20：把 kind/session/fallback 透传服务端（合并队列 · 免打扰 · 兜底去重都由服务侧执行）
     const body = JSON.stringify(Object.assign({ content }, extra || {}));   // REQ-009b：extra 另带 ref/what
     const req = http.request({
@@ -422,6 +437,14 @@ if (require.main === module) (async () => {
   try {
     // ★ FIX-17：优先经合并服务统一出口（复用长连接 token，根治多进程抢 token 互踢导致的 401）
     const via = await tryViaService(msg, { kind, session: sess, fallback: isFallback, ref: ref, what: logWhat, priority: priority });
+    // ★ REQ-031：端口归属校验失败 ⇒ 直接 exit(5)，不得降级直发（发到别人家同样是错）
+    if (via && via.reason === 'PORT_OWNER') {
+      console.error('[ERR] 端口归属校验失败（' + (via.portReason || '?') + '）：'
+        + portGuard.describeFailure({ reason: via.portReason, remote: via.remote }));
+      console.error('      本次未投递任何通知。');
+      if (via.hint) console.error('      → ' + via.hint);
+      process.exit(portGuard.EXIT_PORT_OWNER);
+    }
     const b = via.body || null;
     if (b && b.muted === true) {
       console.log('[SKIP] 服务侧免打扰，未记录台账（ref=' + ref + '）');

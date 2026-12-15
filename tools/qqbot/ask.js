@@ -46,6 +46,8 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+// ★ REQ-031：端口归属校验（别名 portGuard —— 本文件已有 `let port = ...` 表示端口号）
+const portGuard = require('./qqbot-port.js');
 
 const DIR = __dirname;
 // ★ FIX-40（2026-09-29）：登记时刻 + 同号残留清理。
@@ -249,10 +251,17 @@ const a = parseArgs();
 //   默认 dry：只验 token/WS，不发消息、不占主动消息配额；真发必须显式 `--send`（用户 D-4 裁决）。
 //   退出码只用 0（得出过结论）/ 1（服务不可达或参数错）—— 不复用 2/3/4（等待语义已占满）。
 if (a.probe) {
-  let pp = a.port;
-  if (!pp) {
-    try { pp = JSON.parse(fs.readFileSync(path.join(DIR, 'daemon.config.json'), 'utf8')).listenPort || 18765; }
-    catch (e) { pp = 18765; }
+  // ★ REQ-031：端口归属校验（层1，同步 —— 本分支是同步顶层代码，不得引入 await）
+  let pp;
+  try { pp = portGuard.resolvePortSync({ explicitPort: a.port, cfgDir: DIR }).port; }
+  catch (e) {
+    if (e instanceof portGuard.PortOwnerError) {
+      console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
+      console.error('      本次未登记任何编号。');
+      if (e.hint) console.error('      → ' + e.hint);
+      process.exit(portGuard.EXIT_PORT_OWNER);
+    }
+    throw e;
   }
   const pbody = JSON.stringify({ send: !!a.send });
   const prq = http.request({
@@ -322,10 +331,17 @@ if (RECOMMEND && !OPTIONS.some((o) => o.key === RECOMMEND)) {
   process.exit(1);
 }
 
-let port = a.port;
-if (!port) {
-  try { port = JSON.parse(fs.readFileSync(path.join(DIR, 'daemon.config.json'), 'utf8')).listenPort || 18765; }
-  catch (e) { port = 18765; }
+// ★ REQ-031：端口归属校验（层1，同步 —— 本文件顶层非 async，不得引入 await）
+let port;
+try { port = portGuard.resolvePortSync({ explicitPort: a.port, cfgDir: DIR }).port; }
+catch (e) {
+  if (e instanceof portGuard.PortOwnerError) {
+    console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
+    console.error('      本次未登记任何编号。');
+    if (e.hint) console.error('      → ' + e.hint);
+    process.exit(portGuard.EXIT_PORT_OWNER);
+  }
+  throw e;
 }
 
 const body = JSON.stringify({

@@ -33,12 +33,22 @@ const kind = (payload && payload.kind) || 'gate';
 const command = (payload && payload.command) || '';
 const timeoutMs = (payload && payload.timeoutMs) || 600000;
 
-// ★ P1（2026-11-17）：端口读 daemon.config.json，回退 18765。
-//   原为硬编码 18765 ⇒ 同机第二个项目把通知投给了别人的服务（串号）。
-//   与 ask.js:238-239 / notify.qqbot.js:57-58 同一范式。
-const fsPort = require('fs');
-let svcPort = 18765;
-try { svcPort = JSON.parse(fsPort.readFileSync(path.join(__dirname, 'daemon.config.json'), 'utf8')).listenPort || 18765; } catch (e) { svcPort = 18765; }
+// ★ REQ-031（2026-12-15）：端口归属校验（层1，同步）—— 取代原「配置缺失 ⇒ 静默回退 18765」。
+//   失败 ⇒ exit(5)，**不再**走 fallback() 直发：直发需 qqbot.creds.json，
+//   而「无配置」的场景（引擎仓库副本）实测也没有 creds ⇒ 直发本就不可用；
+//   0003/0010 有 creds 时配置必然存在 ⇒ 不会进 catch。
+const portGuard = require('./qqbot-port.js');
+let svcPort;
+try { svcPort = portGuard.resolvePortSync({ cfgDir: __dirname }).port; }
+catch (e) {
+  if (e instanceof portGuard.PortOwnerError) {
+    console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
+    console.error('      本次未投递任何通知。');
+    if (e.hint) console.error('      → ' + e.hint);
+    process.exit(portGuard.EXIT_PORT_OWNER);
+  }
+  throw e;
+}
 
 function fallback(reason) {
   console.log('[FALLBACK] ' + reason + ' -> direct send');

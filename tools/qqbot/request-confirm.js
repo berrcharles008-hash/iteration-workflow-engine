@@ -10,6 +10,7 @@
 //
 // 退出码：0=已登记且 QQ 已送达 ｜ 3=已登记但未能确认送达（QQ 可能发不出 ⇒ 用 hub 兜底）
 //         1=服务返回非 200 ｜ 2=连不上服务（**未登记任何编号**，先跑 start-service.ps1）
+//         5=端口归属校验失败（★ REQ-031：配置缺失 / 目标端口属于其他项目 / 该端口无服务 ⇒ 未登记任何编号）
 //
 // 说明：
 //   - command 必须命中 daemon.config.json → commandAllowlist 前缀；否则服务会丢弃并在 service.log 记
@@ -22,6 +23,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
+// ★ REQ-031：端口归属校验（别名 portGuard —— 本文件已有 `const port = ...` 表示端口号）
+const portGuard = require('./qqbot-port.js');
 
 const LOG = path.join(__dirname, 'service.log');
 
@@ -67,11 +70,31 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
   }
   const isBypass = /tools[\\/]gate[\\/]open-bypass\.js/i.test(String(args.command || ''));
   const kind = (args.kind != null) ? String(args.kind) : (isBypass ? 'gate' : '');
-  // ★ P1（2026-11-17）：--port 仍优先；缺省时读本项目 daemon.config.json 的 listenPort，
-  //   回退 18765。原硬编码 ⇒ 同机第二个项目把确认项登记到了别人的服务。
-  let cfgPort = 18765;
-  try { cfgPort = JSON.parse(fs.readFileSync(path.join(__dirname, 'daemon.config.json'), 'utf8')).listenPort || 18765; } catch (e) { cfgPort = 18765; }
-  const port = args.port || cfgPort;
+  // ★ REQ-031（2026-12-15）：端口归属校验 —— 取代原「配置缺失 ⇒ 静默回退 18765」。
+  //   事故背景：0003 的确认卡被登记到 0010（18765）并由 0010 执行开闸，全程无告警。
+  //   层1 = 配置必须存在（同步）；层2 = /health 自述 project.id 比对（异步，本脚本在 async IIFE 内）。
+  //   失败统一 exit(EXIT_PORT_OWNER=5)，且**不登记任何编号**。
+  let portInfo;
+  try {
+    portInfo = portGuard.resolvePortSync({ explicitPort: args.port, cfgDir: __dirname });
+    if (portInfo.source === 'config' && portInfo.projectId) {
+      const v = await portGuard.verifyHealthOwner(portInfo.port, portInfo.projectId);
+      if (!v.ok) {
+        const err = new portGuard.PortOwnerError(v.reason, '', '');
+        err.remote = v.remote || '';
+        throw err;
+      }
+    }
+  } catch (e) {
+    if (e instanceof portGuard.PortOwnerError) {
+      console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e, portInfo));
+      console.error('      本次未登记任何确认项。');
+      if (e.hint) console.error('      → ' + e.hint);
+      process.exit(portGuard.EXIT_PORT_OWNER);
+    }
+    throw e;
+  }
+  const port = portInfo.port;
   const q = new URL('http://localhost');
   if (args.key) q.searchParams.set('key', args.key);
   const body = JSON.stringify({ prompt: args.prompt || '', command: args.command || '', timeoutMs: args.timeoutMs, kind,

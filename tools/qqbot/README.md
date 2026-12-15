@@ -10,6 +10,13 @@
 - Windows + Node.js ≥ 16；npm 依赖仅 `ws ^8.18.0`：**必须先在项目根或本目录 `npm install ws`**。⚠ ws 缺失时服务会「静默半死」——进程存活、心跳照写（watchdog 不告警），但 18765 HTTP 与 QQ WebSocket 全灭，service.log 仅一行「确认模块跳过」；健壮化修复（FATAL 退出）落地前，请以「/health 可访问」为健康判据。
 - `headless` 接管依赖 PATH 中的 `codebuddy` CLI；`handoffPrompt`/`watcher.snoozeFile` 依赖 iteration-workflow skill 的标准 runtime 布局（`.codebuddy/skills/iteration-workflow/runtime`），未部署该 skill 的项目相应降级。
 - 端口：每项目 `daemon.config.json` 的 `listenPort`（0010 = 18765，仅回环）/ 18766（session-hub，可选）/ 19000（headless serve，宿主共享，可选）。
+- ★ **端口归属校验（REQ-031，2026-12-15）**：所有登记/通知脚本在**发起请求前**校验目标端口是否属于本项目，判据两层：
+  - **层1（同步，5 处全做）**：`daemon.config.json` 必须存在且有合法 `listenPort`。**缺失即拒绝，不再静默回退 18765**。
+  - **层2（异步，仅 `request-confirm.js` / `notify.qqbot.js`）**：`GET /health` 比对 `project.id` 与本项目 `docLink.projectId`。
+  - **层3**：`--port <n>` 显式指定 ⇒ 跳过层1/2，但打印 `[WARN]` 留痕。
+  - **退出码 `5`** = 端口归属校验失败（配置缺失 / 目标端口属于其他项目 / 该端口无服务），**未登记任何编号**。
+  - **在引擎仓库或任何非项目目录执行时**：必须显式给 `--port <本项目端口>`（如 `--port 18875`），否则 exit 5。
+  - 背景：此前 5 处脚本「配置缺失 ⇒ 回退 18765」导致 0003 的确认卡被 0010 执行开闸（`TOOLING-TODO #122`）。
 - **多项目（P1 起，2026-11-17）**：**每个项目一个端口、一套脚本**，自启载体收敛到**宿主层一套**（`CodeBuddyQQHost`），宿主清单 `%LOCALAPPDATA%\codebuddy-qqbot\hosts.json` 每项目一条。
   - 旧口径「单机单实例」只适用于 P0 及更早：那时载体是固定名（`CodeBuddyQQWatcher.lnk`），后装**静默顶替**先装。迁移见 §从单机单实例迁移。
   - 脚本层隔离判据 = 进程命令行里的**绝对路径**，不再用 `*qqbot-service.js*` 通配；他项目进程只打印、绝不杀。
@@ -227,7 +234,7 @@ curl http://127.0.0.1:18765/health                   # 读数：.stall.{file,con
 
 ### 档 3（2026-09-17）：通知「可回复」
 
-- **门禁拦截优先入队**：`gate-check.mjs` 的 `notifyOnBlock` 现在 spawn `notify-enqueue.js` —— 先 POST 到 `127.0.0.1:18765/request` 入队，你会收到「`#N` 待确认：门禁拦截：…」；服务不可用（未启动/端口不通）时自动回退为直接发送，**不丢通知**。
+- **门禁拦截优先入队**：`gate-check.mjs` 的 `notifyOnBlock` 现在 spawn `notify-enqueue.js` —— 先 POST 到 `127.0.0.1:18765/request` 入队，你会收到「`#N` 待确认：门禁拦截：…」；服务不可用（未启动/端口不通）时自动回退为直接发送，**不丢通知**（★ REQ-031：但**端口归属校验失败**时不回退，直接 exit 5 —— 发到别的项目同样是错）。
 - **回「确认#N」会做什么**：默认只回执 + 落 `inbox.jsonl` 审计。若要让确认真正执行命令：把 `daemon.config.json` 的 `dryRun` 改为 `false`，并配置 `gateCommand`（门禁类）或 `actions.confirm/cancel.command`（关键词类）。
 - **号码书写兼容**：`#` 与全角 `＃`、半角/全角数字均可；待确认项**唯一**时回「确认」或「取消」即直通（多条时仍须带编号，避免误操作）。
 - ⚠️ **边界**：QQ 回复**不能**替你在 IDE 里点「允许」（门禁弹窗是会话内交互）；它能做的是回执、审计、以及执行它自身能跑的本机命令。

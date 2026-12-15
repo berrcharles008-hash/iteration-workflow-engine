@@ -3323,6 +3323,16 @@ function startHttp() {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({
           ok: true,
+          // ★ REQ-031（2026-12-15）：端口归属自述 —— 供客户端登记前校验「这个端口是不是我家的」。
+          //   背景：5 处脚本曾「配置缺失 ⇒ 静默回退 18765」⇒ 0003 的确认卡被 0010 执行开闸。
+          //   取值复用现成的 cfg.docLink.projectId（0003="0003" / 0010="0010"），不新增配置项。
+          //   projectId 缺失（其他项目分发场景）⇒ null，客户端按「无法校验」放行（兼容期）。
+          project: (function () {
+            const d = (cfg && cfg.docLink) || {};
+            return d.projectId
+              ? { id: String(d.projectId), root: String(PROJ_ROOT).replace(/\\/g, '/') }
+              : null;
+          })(),
           pending: [...pending.values()].filter((p) => p.status === 'pending').length,
           stall: STALL ? STALL.status() : null,   // ★ TOOL-MEMBERSTALL：成员卡死 watcher 读数
           watch: {
