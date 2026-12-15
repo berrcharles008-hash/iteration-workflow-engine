@@ -50,6 +50,11 @@ const LOG_FILE = join(TMP_DIR, 'team-wait-guard.log');
 //   ★ 用 let（非 const）：`--selftest` 会把它改指向隔离文件，**绝不能让自测读到生产台账**
 //     （否则真实存在的未消费登记会让「① 无派发 ⇒ 放行」等既有用例红，且红得莫名其妙）。
 let askLedger = join(TMP_DIR, 'qq-ask-ledger.json');
+// ★ 2026-12-15 bind 台账：PostToolUse（--bind-ask）独占写、Stop 侧只读。
+//   独立 append-only JSONL —— **禁止**写进 qq-ask-ledger.json：ask.js 的 RMW + slice(-400)
+//   裁剪会与 hook 双写互相吞事件（文档 §13.2 F2）；JSONL 半写只丢一行，不会毁掉整份归属。
+//   照 askLedger 用 let：--selftest 重定向到隔离文件，绝不能让自测读到生产 bind。
+let bindFile = join(TMP_DIR, 'qq-ask-bind.jsonl');
 
 const WAIT_WINDOW_MIN = 90;              // 派发记录有效期（分钟）
 const WAIT_WINDOW_MS = WAIT_WINDOW_MIN * 60 * 1000;
@@ -126,7 +131,12 @@ function extractConvId(inp) {
   if (!p) return '';
   const segs = p.split(/[\\/]/);
   for (let i = segs.length - 1; i >= 0; i -= 1) {
-    if (/^[0-9a-f]{32}$/i.test(segs[i])) return segs[i].toLowerCase();
+    // ★ 2026-12-15 形态修复：现网会话目录是 <36 位 dashed uuid>/<同名 .jsonl>，旧实现只认
+    //   裸 32 位 hex 段 ⇒ 自 2026-11-27 起恒返回 ''（日志 conv=- 1606 条实证）。
+    //   先剥 .jsonl 后缀，再兼容 32-hex 与 36 位 dashed 两种会话 id（见 2026-12-14 跨会话误拦文档 §3.4）
+    const seg = String(segs[i] || '').replace(/\.jsonl?$/i, '');
+    if (/^[0-9a-f]{32}$/i.test(seg)) return seg.toLowerCase();
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seg)) return seg.toLowerCase();
   }
   return '';
 }
@@ -190,6 +200,99 @@ function loadAskLedger(file) {
 }
 
 /**
+ * 读 bind 台账（append-only JSONL）。坏行 / 半写行**逐行跳过**，绝不让一行坏数据整文件失效。
+ * 只用于 PostToolUse 写入的归属记录（`{event:'bind', id, conv, pathConv, toolUseId, t, ts}`）。
+ */
+function loadBinds(file) {
+  const out = [];
+  try {
+    if (!existsSync(file)) return out;
+    const raw = readFileSync(file, 'utf-8').replace(/^\uFEFF/, '');
+    for (const line of raw.split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s) continue;
+      try { const o = JSON.parse(s); if (o && o.id != null) out.push(o); } catch { /* 半写行跳过 */ }
+    }
+  } catch (e) { log('BIND_ERR', String((e && e.message) || e)); }
+  return out;
+}
+
+/**
+ * 把工具返回 `tool_response` 归一成文本，兼容三形态：
+ *   字符串 / `{stdout|stderr|output|content|text}` / 内容块数组 `[{type:'text',text}]`。
+ * PostToolUse stdin 的 Bash `tool_response` 是 object（`{exitCode, stdout, stderr, …}`）。
+ */
+function respText(tr) {
+  if (tr == null) return '';
+  if (typeof tr === 'string') return tr;
+  if (Array.isArray(tr)) {
+    return tr.map((x) => (x && typeof x === 'object' && typeof x.text === 'string')
+      ? x.text : (typeof x === 'string' ? x : '')).join('\n');
+  }
+  if (typeof tr === 'object') {
+    const parts = [];
+    for (const k of ['stdout', 'stderr', 'output', 'content', 'text']) {
+      const v = tr[k];
+      if (typeof v === 'string') parts.push(v);
+      else if (Array.isArray(v)) parts.push(v.map((x) => (x && x.text) || '').join('\n'));
+    }
+    return parts.join('\n');
+  }
+  return '';
+}
+
+/**
+ * ★ 2026-12-15（方案 B · PostToolUse 权威 bind）：从 ask.js 的 shell 工具返回里解析 `#id`，
+ *   把「这个确认项属于哪个会话」用 hook 自己的 `session_id` 钉死，写一条单行 bind 到独立 JSONL。
+ *   严格判定（防误 bind，见文档 §6.2b）：
+ *     ① 只处理 shell 工具（matcher 已收窄，这里再兜一层）；
+ *     ② 命令必须含 `ask.js` 且含 `--prompt`（Get-Content/Select-String/type 之类不 bind）；
+ *     ③ 强签名：人类通道 `#id=(\d+)` + `#ts=<ISO>`；`--json` 通道兜底 `"id":N`；
+ *     ④ 台账必须存在窗口内同 id 的 register（否则视为文档/日志文本误命中）；
+ *     ⑤ 同 `tool_use_id` 幂等，不重复写。
+ *   **永远 exit 0 由调用方保证**；本函数任何异常都吞掉只记日志（fail-open）。
+ */
+function handleBindAsk(inp, file) {
+  // ① 只处理 shell 工具
+  const tool = String(inp.tool_name || '');
+  if (!/^(bash|execute_command)$/i.test(tool)) return { code: 0 };
+  // ② 命令必须含 ask.js 且含 --prompt
+  const ti = inp.tool_input || {};
+  const cmd = String(ti.command || ti.cmd || '');
+  if (!/ask\.js/i.test(cmd) || !/--prompt/.test(cmd)) return { code: 0 };
+  // ③ 输出截断（tool_response 可能 MB 级，避免超 10s）
+  let text = respText(inp.tool_response);
+  if (text.length > 16384) text = text.slice(0, 8192) + '\n' + text.slice(-8192);
+  // ④ 强签名：人类通道 #id=N + #ts=<ISO>；--json 通道兜底 "id":N
+  const ids = [...text.matchAll(/#id=(\d+)/g)];
+  const hasTs = /#ts=\d{4}-\d{2}-\d{2}T/.test(text);
+  let id = null;
+  if (ids.length && hasTs) id = ids[ids.length - 1][1];
+  if (id == null) {
+    const jids = [...text.matchAll(/"id"\s*:\s*(\d+)/g)];
+    if (jids.length) id = jids[jids.length - 1][1];
+  }
+  if (id == null) return { code: 0 };
+  // ⑤ 台账必须存在窗口内同 id 的 register
+  const now = Date.now();
+  const regs = loadAskLedger(askLedger).events
+    .filter((e) => e && e.event === 'register' && String(e.id) === String(id));
+  if (!regs.some((r) => Number(r.t || 0) && now - Number(r.t) <= WAIT_WINDOW_MS)) return { code: 0 };
+  // ⑥ 幂等：同 tool_use_id 不重复写
+  const tuid = String(inp.tool_use_id || '');
+  if (tuid && loadBinds(file).some((b) => String(b.toolUseId || '') === tuid)) return { code: 0 };
+  // ⑦ 单行 append（半写只丢一行）
+  const rec = { event: 'bind', id: Number(id), conv: String(inp.session_id || ''),
+    pathConv: extractConvId(inp), toolUseId: tuid, t: now, ts: new Date(now).toISOString() };
+  try {
+    mkdirSync(TMP_DIR, { recursive: true });
+    appendFileSync(file, JSON.stringify(rec) + '\n', 'utf-8');
+    log('BIND', `id=${id} conv=${(rec.conv || '-').slice(0, 8)} pathConv=${(rec.pathConv || '-').slice(0, 8)}`);
+  } catch (e) { log('BIND_WRITE_ERR', String((e && e.message) || e)); }
+  return { code: 0 };
+}
+
+/**
  * 判「本会话登记过 ask，但没有任何消费者证据」。
  * 纯函数（state / ledger 路径可注入）⇒ 供 --selftest 直接调用。
  *
@@ -204,10 +307,18 @@ function loadAskLedger(file) {
  *   · giveup：waiting-protocol §3 规定「≤6 片，片满停止等待」⇒ 用尽后结束回合是**协议要求的**行为。
  * ★ 为什么 ② 不算"自声明豁免"：`--handoff` 不是"关掉等待"，它把消费责任移交给服务端
  *   （用户答复会 runHeadless 起新会话）⇒ 消费者从"本进程"换成"headless"，不是没有消费者。
- * ★ conv 匹配：台账的 conv 取自子进程环境变量（CODEBUDDY_SESSION_ID / CLAUDE_SESSION_ID），
- *   与 Stop 的 session_id 同形但不保证同源 ⇒ 精确未命中时退化为「最新一条未消费登记」，
- *   并记 `ASK_MATCH=none-global` 留痕（宁可多拦一次也不静默失效）。
+ * ★ 归属匹配（2026-12-15 修复，见 docs/iterations/_adhoc/2026-12-14-team-wait-guard-cross-session.md）：
+ *   · `sameSess()` 归一（去横线+小写）后再比 —— 台账里 32-hex 与 36-dashed 并存，裸 === 会静默 fail-open；
+ *   · 登记 `conv` 来自子进程环境变量（Agent 通道内实测准确），但**不能**信任为权威；
+ *   · ★ 删除 `none-global` 全局兜底：精确匹配失败时**必须放行**（fail-open），不得把其他会话的
+ *     ask 算到本会话头上 —— 这是跨会话误拦的根因（2026-12-09 一天 5 个不同会话被同一 id=5 误拦）。
+ *   · 日志记 `ASK_MATCH=none-owner` 留痕；提示文案归属不明时禁止写「本会话」。
  */
+function sameSess(a, b) {
+  const n = (v) => String(v || '').trim().toLowerCase().replace(/-/g, '');
+  const x = n(a); const y = n(b);
+  return !!x && !!y && x === y;
+}
 function judgeAsk(sid, myConv, state, ledgerFile) {
   const ev = loadAskLedger(ledgerFile).events.filter((e) => e && e.id != null);
   if (!ev.length) return null;
@@ -229,24 +340,62 @@ function judgeAsk(sid, myConv, state, ledgerFile) {
   }
   if (!cands.length) return null;
 
-  const mine = cands.filter((r) => r.conv && (r.conv === myConv || r.conv === sid));
-  const pick = mine.length ? mine[mine.length - 1] : cands[cands.length - 1];
-  const how = mine.length ? 'conv' : 'none-global';
+  // ★ 2026-12-15 bind 接入（方案 B）：bind 来自 PostToolUse 的权威 session_id（§6.2）。
+  //   同 id 取最新；**仅当「不早于 register」才生效**（服务启动后 id 会从 1 复用 ⇒ 旧 bind 必须失效）。
+  const bmap = new Map();
+  for (const b of loadBinds(bindFile)) {
+    const k = String(b.id); const prev = bmap.get(k);
+    if (!prev || Number(b.t || 0) >= Number(prev.t || 0)) bmap.set(k, b);
+  }
+  // ★ 保守默认 **register 优先**：bind 与 register 不同源时，bind 优先会把 A 的确认项算到 B
+  //   = 重演跨会话误拦；register 优先最坏只是 fail-open。只有实测 bind.conv === stop.sid
+  //   （§9 第 8 步）后才允许放开为 bind 优先。
+  const owners = cands.map((r) => {
+    const b = bmap.get(String(r.id));
+    const fresh = !!(b && Number(b.t || 0) >= Number(r.t || 0) - 1000);
+    const conflict = !!(fresh && b.conv && r.conv && !sameSess(b.conv, r.conv));
+    const useBind = fresh && (!r.conv || sameSess(b.conv, r.conv));
+    return { r, owner: useBind ? (b.conv || r.conv) : (r.conv || ''),
+             ownerSource: useBind ? 'bind' : 'register', conflict };
+  });
+  // ★ 严格归属：只认本会话（sid 或 myConv）；归属不明 ⇒ 放行（不写「本会话」，见 §6.4）。
+  const mine = owners.filter((x) => x.owner && (sameSess(x.owner, sid) || sameSess(x.owner, myConv)));
+  if (!mine.length) {
+    log('ASK_MATCH=none-owner', `sid=${String(sid).slice(0, 8)} myConv=${(myConv || '-').slice(0, 8)} cands=${cands.length}`);
+    return null;
+  }
+  const pickX = mine[mine.length - 1];
+  const pick = pickX.r;
   const pickTs = Number(pick.t || 0);
 
   // 模式 D：登记之后派过 waiter 成员 ⇒ 有消费者
-  const all = [state.sessions[sid]].concat(Object.keys(state.sessions).map((k) => state.sessions[k]));
-  const dispatched = all.filter(Boolean)
-    .reduce((acc, r) => acc.concat(Array.isArray(r.dispatched) ? r.dispatched : []), [])
+  // ★ 2026-12-15：只查**登记所属会话**（owner 命中的 state 记录）+ 当前会话的派发记录，
+  //   不再扫描所有会话 —— 否则「其他会话派过 waiter」会被误当本会话消费者证据（§6.3）。
+  const ownRec = state.sessions[sid] || {};
+  const ownDispatched = Array.isArray(ownRec.dispatched) ? ownRec.dispatched : [];
+  const owned = Object.keys(state.sessions)
+    .filter((k) => sameSess(k, pickX.owner) || sameSess(k, sid) || sameSess(k, myConv))
+    .map((k) => state.sessions[k]);
+  const dispatched = ([]).concat(
+    ownDispatched,
+    owned.reduce((acc, r) => acc.concat(Array.isArray(r && r.dispatched) ? r.dispatched : []), []),
+  )
     .filter((d) => d && Number(d.ts || 0) >= pickTs);
   if (dispatched.length) return null;
 
   // 每个 id 只拦一次（不因新登记重置 ⇒ 防「拦→重跑 ask→再拦」livelock）
-  const key = myConv || sid;
-  const guardedFor = (state.askGuarded && state.askGuarded[key]) || '';
+  // ★ 键归一（去横线+小写）避免同会话两个键导致重复拦；写回用归一键，读时双读旧键一版。
+  const norm = (v) => String(v || '').trim().toLowerCase().replace(/-/g, '');
+  const key = norm(myConv || sid);
+  const rawKey = myConv || sid;
+  const guardedFor = (state.askGuarded
+    && (state.askGuarded[key] || state.askGuarded[rawKey])) || '';
   if (guardedFor === String(pick.id)) return null;
 
-  return { id: String(pick.id), kind: String(pick.kind || ''), ts: pickTs, how, key };
+  const how = pickX.ownerSource === 'bind' ? 'bind'
+    : (sameSess(pick.conv, sid) ? 'sid' : 'conv');
+  return { id: String(pick.id), kind: String(pick.kind || ''), ts: pickTs, how, key,
+           owner: pickX.owner || '', ownerSource: pickX.ownerSource, conflict: pickX.conflict };
 }
 
 /** 返回 { code, stderr } —— 纯函数，供 --selftest 直接调用 */
@@ -324,7 +473,7 @@ function handleStop(inp, file, ledger) {
       state.askGuarded = state.askGuarded || {};
       state.askGuarded[hit.key] = hit.id;
       saveState(state, file);
-      log('ASK_BLOCK', `${sid.slice(0, 8)} conv=${(myConv || '-').slice(0, 8)} id=${hit.id} match=${hit.how}`);
+      log('ASK_BLOCK', `${sid.slice(0, 8)} conv=${(myConv || '-').slice(0, 8)} id=${hit.id} match=${hit.how} owner=${(hit.owner || '-').slice(0, 8)} ownerSource=${hit.ownerSource || 'register'} conflict=${hit.conflict ? 1 : 0}`);
       return { code: 2, stderr: msg };
     }
   } catch (e) { log('ASK_JUDGE_ERR', String((e && e.message) || e)); }
@@ -389,15 +538,18 @@ function handleStop(inp, file, ledger) {
 // ── 自测：纯函数调用，不依赖真实 stdin ──
 function selftest() {
   const file = join(TMP_DIR, 'team-wait-guard.selftest.json');
-  // ★ TOOL-QQWAIT-2：自测一律指向**隔离台账**（生产台账里若有真实未消费登记，
-  //   会把「① 无派发 ⇒ 放行」之类既有用例判红，看起来像回归其实是环境污染）。
   const lf = join(TMP_DIR, 'qq-ask-ledger.selftest.json');
   askLedger = lf;
+  // ★ bind 隔离：照 askLedger 用独立 selftest 文件，绝不读生产 qq-ask-bind.jsonl（否则自测乱红）。
+  const bf = join(TMP_DIR, 'qq-ask-bind.selftest.jsonl');
+  bindFile = bf;
   try { if (existsSync(file)) writeFileSync(file, '{"sessions":{}}', 'utf-8'); } catch { /* ignore */ }
   const resetAsk = () => { try { writeFileSync(lf, '{"events":[]}', 'utf-8'); } catch { /* ignore */ } };
+  const resetBind = () => { try { writeFileSync(bf, '', 'utf-8'); } catch { /* ignore */ } };
   const reset = () => {
     try { writeFileSync(file, '{"sessions":{}}', 'utf-8'); } catch { /* ignore */ }
     resetAsk();
+    resetBind();
   };
   const cases = [];
   const T = (name, fn) => { try { const ok = fn(); cases.push([ok, name]); } catch (e) { cases.push([false, name + ' :: ' + e.message]); } };
@@ -457,6 +609,7 @@ function selftest() {
 
   // ── ★ TOOL-QQWAIT-2（2026-10-28）：ask 判据（登记后必须有消费者）──
   //   事故形状（第 6 例）：只登记 ask + 结束回合，无任何派发 ⇒ 旧判据 `无本会话派发台账 ⇒ 放行`。
+  // ★ 2026-12-15 修复后追加：跨会话不得误拦（文档 §7.1 用例 1–8）。
   const writeLedger = (events) => writeFileSync(lf, JSON.stringify({ events: events }), 'utf-8');
   const regEv = (id, extra) => Object.assign({ id: id, conv: SID, t: Date.now(), event: 'register', kind: 'decision', handoff: false }, extra || {});
 
@@ -464,6 +617,12 @@ function selftest() {
     reset(); writeLedger([regEv(41)]);
     const r = handleStop(stopIn(), file);
     return r.code === 2 && r.stderr.indexOf('#41') >= 0;
+  });
+  T('⑬b 真实 36 位 dashed 会话目录名 + transcript_path ⇒ 归属正确（extractConvId 修复）', () => {
+    reset(); writeLedger([regEv(47, { conv: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' })]);
+    const tp = `C:/x/history/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl`;
+    const r = handleStop(stopIn({ transcript_path: tp }), file);
+    return r.code === 2 && r.stderr.indexOf('#47') >= 0;
   });
   T('⑭ 同一 #N 第二次结束 ⇒ 放行（每 id 只拦一次，防 livelock）', () => handleStop(stopIn(), file).code === 0);
   T('⑮ 有 consumed 事件 ⇒ 放行（默认等待命中后继续干活不得误拦）', () => {
@@ -492,6 +651,119 @@ function selftest() {
     reset(); writeLedger([{ id: 46, conv: SID, t: Date.now() - (WAIT_WINDOW_MS + 60000), event: 'register' }]);
     return handleStop(stopIn(), file).code === 0;
   });
+  // ── ★ 2026-12-15 跨会话回归（文档 §7.1 用例 1–8 的最小集）──
+  T('㉑ 会话 A 有未消费 ask，会话 B Stop ⇒ 放行 ASK_MATCH=none-owner（不得跨会话误拦）', () => {
+    reset(); writeLedger([regEv(51, { conv: 'session-A' })]);
+    const r = handleStop(stopIn({ session_id: 'session-B' }), file);
+    return r.code === 0;
+  });
+  T('㉒ 会话 A 有未消费 ask，会话 A Stop（专业：仅 sid 命中）⇒ 仍拦截一次', () => {
+    reset(); writeLedger([regEv(52, { conv: 'session-A' })]);
+    const r1 = handleStop(stopIn({ session_id: 'session-A' }), file);
+    return r1.code === 2 && r1.stderr.indexOf('#52') >= 0;
+  });
+  T('㉓ 无 bind、register.conv 错误（未知会话）⇒ 放行（不得全局兜底）', () => {
+    reset(); writeLedger([regEv(53, { conv: 'unknown-session' })]);
+    return handleStop(stopIn({ session_id: 'session-C' }), file).code === 0;
+  });
+  T('㉔ 其他会话派发过 waiter，本会话无 ⇒ 不得视为本会话消费者（仍拦）', () => {
+    reset();
+    writeLedger([regEv(54, { t: Date.now() - 1000 })]);
+    // 其他会话的派发记录
+    writeFileSync(file, JSON.stringify({ sessions: { 'other-conv': { dispatched: [{ name: 'm-other', ts: Date.now() }], guarded: false } } }), 'utf-8');
+    const r = handleStop(stopIn(), file);
+    return r.stderr.indexOf('#54') >= 0;   // 仍应拦（无本会话消费者）
+  });
+  T('㉕ 本会话登记后派过 waiter ⇒ ask 判据放行（模式 D 不退化；dispatch 守卫按既有行为拦「未核收口」）', () => {
+    reset(); writeLedger([regEv(55, { t: Date.now() - 8000 })]);
+    handleDispatch(dispatchIn('waiter-same'), file);
+    const r = handleStop(stopIn(), file);
+    // ask 判据不得产出 #55 拦截；dispatch 守卫拦的是「新派发未核收口」属既有设计
+    return r.stderr.indexOf('#55') < 0;
+  });
+  T('㉖ 台账 32-hex 与 36-dashed 并存时归一匹配成功 ⇒ 拦截（sameSess 生效）', () => {
+    reset(); writeLedger([{ id: 56, conv: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', t: Date.now(), event: 'register' }]);
+    const tp = 'C:/x/history/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaabbbbccccddddeeeeeeeeeeee';   // 32-hex 目录
+    const r = handleStop(stopIn({ transcript_path: tp }), file);
+    return r.code === 2 && r.stderr.indexOf('#56') >= 0;
+  });
+  T('㉗ 无 register/bind 归属且 myConv 为空 ⇒ 放行（fail-open）', () => {
+    reset(); writeLedger([regEv(57, { conv: 'some-other-session' })]);
+    const r = handleStop(stopIn({ session_id: 'zzz', transcript_path: 'C:/x/y' }), file);
+    return r.code === 0;
+  });
+
+  // ── ★ 2026-12-15 方案 B：PostToolUse 权威 bind（文档 §7.1 用例 3/4/9–12/14–16/18 + 幂等）──
+  const bindEv = (id, conv, extra) => Object.assign({ event: 'bind', id: id, conv: conv, t: Date.now(), ts: new Date().toISOString() }, extra || {});
+  const writeBind = (arr) => writeFileSync(bf, arr.map((o) => JSON.stringify(o)).join('\n') + '\n', 'utf-8');
+  const bindIn = (extra) => Object.assign({
+    tool_name: 'Bash',
+    tool_input: { command: 'node tools/qqbot/ask.js --prompt hi' },
+    tool_response: '', tool_use_id: '', session_id: SID,
+  }, extra || {});
+
+  T('㉘ 用例3：A 登记，bind 归属 B（冲突）⇒ B Stop 不被误归属（register 优先 owner=A，B 放行）', () => {
+    reset(); writeLedger([regEv(60, { conv: 'session-A' })]); writeBind([bindEv(60, 'session-B')]);
+    return handleStop(stopIn({ session_id: 'session-B' }), file).code === 0;
+  });
+  T('㉙ 用例4：bind 归属 A 且与 register 一致 ⇒ A Stop 拦截（how=bind）', () => {
+    reset(); writeLedger([regEv(61, { conv: SID })]); writeBind([bindEv(61, SID)]);
+    const hit = judgeAsk(SID, '', { sessions: {} }, lf);
+    return !!hit && hit.how === 'bind' && hit.ownerSource === 'bind';
+  });
+  T('㉚ 用例9：tool_response 文本含 #id= + #ts= ⇒ 正确 bind 到该 id', () => {
+    reset(); writeLedger([regEv(62)]);
+    handleBindAsk(bindIn({ tool_response: '已登记 "#' + 62 + '" 并推送 QQ\n#id=62\n#ts=2026-12-15T00:00:00.000Z', tool_use_id: 'tu-9' }), bf);
+    return loadBinds(bf).some((b) => String(b.id) === '62' && String(b.toolUseId) === 'tu-9');
+  });
+  T('㉛ 用例10：--json 输出 {"id":N,...}（无 #id/#ts）⇒ 仍能 bind', () => {
+    reset(); writeLedger([regEv(63)]);
+    handleBindAsk(bindIn({ tool_response: '{"id":63,"answer":"confirm","allowed":true}', tool_use_id: 'tu-10',
+      tool_input: { command: 'node tools/qqbot/ask.js --prompt hi --json' } }), bf);
+    return loadBinds(bf).some((b) => String(b.id) === '63');
+  });
+  T('㉜ 用例11：旧 bind（t 早于 register 超 1s）⇒ 不采用，按 register 归属（本会话仍拦）', () => {
+    reset(); writeLedger([regEv(64, { conv: SID })]);
+    writeBind([bindEv(64, 'other-session', { t: Date.now() - 10000 })]);
+    const r = handleStop(stopIn(), file);
+    return r.code === 2 && r.stderr.indexOf('#64') >= 0;
+  });
+  T('㉝ 用例12：bind 与 register 冲突 ⇒ register 优先（owner=register）+ conflict=1', () => {
+    reset(); writeLedger([regEv(65, { conv: 'session-A' })]); writeBind([bindEv(65, 'session-B')]);
+    const hit = judgeAsk('session-A', '', { sessions: {} }, lf);
+    return !!hit && hit.owner === 'session-A' && hit.ownerSource === 'register' && hit.conflict === true;
+  });
+  T('㉞ 用例14：tool_response 三形态（string / {stdout} / [{type,text}]）均能 bind', () => {
+    reset(); writeLedger([regEv(66), regEv(67), regEv(68)]);
+    handleBindAsk(bindIn({ tool_response: '#id=66\n#ts=2026-12-15T00:00:00Z', tool_use_id: 'tu-14a' }), bf);
+    handleBindAsk(bindIn({ tool_response: { stdout: '#id=67\n#ts=2026-12-15T00:00:00Z', stderr: '' }, tool_use_id: 'tu-14b' }), bf);
+    handleBindAsk(bindIn({ tool_response: [{ type: 'text', text: '#id=68\n#ts=2026-12-15T00:00:00Z' }], tool_use_id: 'tu-14c' }), bf);
+    const ids = loadBinds(bf).map((b) => String(b.id));
+    return ids.includes('66') && ids.includes('67') && ids.includes('68');
+  });
+  T('㉟ 用例15：命令不含 ask.js（grep "#id=12"）⇒ 不 bind', () => {
+    reset(); writeLedger([regEv(69)]);
+    handleBindAsk(bindIn({ tool_input: { command: 'grep "#id=12" docs/x.md' },
+      tool_response: '#id=69\n#ts=2026-12-15T00:00:00Z', tool_use_id: 'tu-15' }), bf);
+    return loadBinds(bf).length === 0;
+  });
+  T('㊱ 用例16：命令含 ask.js 但输出无 #ts（非 --json）⇒ 不 bind', () => {
+    reset(); writeLedger([regEv(70)]);
+    handleBindAsk(bindIn({ tool_response: '#id=70', tool_use_id: 'tu-16' }), bf);
+    return loadBinds(bf).length === 0;
+  });
+  T('㊲ 用例18：bind 文件含坏行/半写行 ⇒ 跳过坏行，其余 bind 仍生效', () => {
+    reset(); writeLedger([regEv(71, { conv: SID })]);
+    writeFileSync(bf, JSON.stringify(bindEv(71, SID)) + '\n{"event":"bind","id":72', 'utf-8');
+    const hit = judgeAsk(SID, '', { sessions: {} }, lf);
+    return loadBinds(bf).length === 1 && !!hit && hit.id === '71' && hit.ownerSource === 'bind';
+  });
+  T('㊳ 幂等：同 tool_use_id 重复触发 ⇒ bind 不重复写', () => {
+    reset(); writeLedger([regEv(73)]);
+    const in1 = bindIn({ tool_response: '#id=73\n#ts=2026-12-15T00:00:00Z', tool_use_id: 'tu-idem' });
+    handleBindAsk(in1, bf); handleBindAsk(in1, bf);
+    return loadBinds(bf).filter((b) => String(b.id) === '73').length === 1;
+  });
 
   const pass = cases.filter(([ok]) => ok).length;
   for (const [ok, name] of cases) process.stdout.write(`${ok ? '✅' : '❌'} ${name}\n`);
@@ -516,6 +788,12 @@ if (argv.includes('--dispatch')) {
   if (r.stderr) process.stderr.write(r.stderr);
   process.exit(r.code);
 }
+if (argv.includes('--bind-ask')) {
+  // PostToolUse 权威 bind：永远 exit 0、不写 stdout；任何异常都吞掉只记日志（fail-open）。
+  const inp = await readStdin();
+  try { handleBindAsk(inp, bindFile); } catch (e) { log('BIND_ASK_ERR', String((e && e.message) || e)); }
+  process.exit(0);
+}
 if (argv.includes('--stop-guard')) {
   const inp = await readStdin();
   let r;
@@ -523,5 +801,5 @@ if (argv.includes('--stop-guard')) {
   if (r.stderr) process.stderr.write(r.stderr);
   process.exit(r.code);
 }
-process.stdout.write('team-wait-guard: 用法 --dispatch | --stop-guard | --status | --selftest\n');
+process.stdout.write('team-wait-guard: 用法 --dispatch | --stop-guard | --bind-ask | --status | --selftest\n');
 process.exit(0);

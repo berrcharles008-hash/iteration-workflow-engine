@@ -986,6 +986,9 @@ if ($DetectedIde -eq "codebuddy" -and $HookTarget -and (Test-Path $settingsPath)
         if ($null -eq $json.hooks.Stop) {
             $json.hooks | Add-Member -NotePropertyName Stop -NotePropertyValue @() -Force
         }
+        if ($null -eq $json.hooks.PostToolUse) {
+            $json.hooks | Add-Member -NotePropertyName PostToolUse -NotePropertyValue @() -Force
+        }
         # ★ REQ-015：同型缺陷加固 —— 原为文件全文 -notmatch，Stop 段提及 --dispatch 即误判
         if (-not (Test-HookCommand -SettingsPath $settingsPath -HookName 'PreToolUse' -Pattern 'team-wait-guard\.mjs\s+--dispatch')) {
             $preEntry = [PSCustomObject]@{
@@ -1012,6 +1015,20 @@ if ($DetectedIde -eq "codebuddy" -and $HookTarget -and (Test-Path $settingsPath)
         } else {
             Write-Host "  ✅ team-wait-guard already registered (Stop)"
         }
+        # ★ 2026-12-15：PostToolUse 权威 bind（方案 B）—— 反写归属，防跨会话误拦。
+        #   matcher 必须收窄为 shell 工具（实测 Read 也会触发 PostToolUse，用 .* 会给每个工具多 +≈0.2s）。
+        #   缺此注册 ⇒ 重装/新项目静默退化为「无 bind」（register 口径），故与 PreToolUse/Stop 同级幂等注册。
+        if (-not (Test-HookCommand -SettingsPath $settingsPath -HookName 'PostToolUse' -Pattern 'team-wait-guard\.mjs\s+--bind-ask')) {
+            $postEntry = [PSCustomObject]@{
+                matcher = "Bash|execute_command"
+                hooks   = @([PSCustomObject]@{ type = "command"; command = "$wgRel --bind-ask"; timeout = 10 })
+            }
+            $json.hooks.PostToolUse = @($json.hooks.PostToolUse) + $postEntry
+            $changed = $true
+            Write-Host "  ✅ team-wait-guard registered (PostToolUse --bind-ask)"
+        } else {
+            Write-Host "  ✅ team-wait-guard already registered (PostToolUse)"
+        }
         if ($changed) {
             $backup = "$settingsPath.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
             Copy-Item $settingsPath $backup -Force
@@ -1019,8 +1036,8 @@ if ($DetectedIde -eq "codebuddy" -and $HookTarget -and (Test-Path $settingsPath)
             Write-Host "     (backup: $backup)"
             # 写回后自校验：单元素数组塌陷会让 IDE 读不到 hook ⇒ 静默失效，必须当场暴露
             $chk = Get-Content $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if (@($chk.hooks.PreToolUse).Count -lt 1 -or @($chk.hooks.Stop).Count -lt 1) {
-                Write-Host "  ❌ settings.json 写回后结构异常（PreToolUse/Stop 为空）——请手工恢复备份"
+            if (@($chk.hooks.PreToolUse).Count -lt 1 -or @($chk.hooks.Stop).Count -lt 1 -or @($chk.hooks.PostToolUse).Count -lt 1) {
+                Write-Host "  ❌ settings.json 写回后结构异常（PreToolUse/Stop/PostToolUse 为空）——请手工恢复备份"
             }
         }
     } catch {

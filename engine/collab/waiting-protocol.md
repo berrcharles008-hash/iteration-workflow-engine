@@ -74,11 +74,29 @@
 > 本节原为草案（`TOOL-QQGATE` 乙档），2026-10-28 由 `TOOL-QQWAIT-2` 定案实施，乙档判据并入本处**单点**。
 
 - **判据（已落地）**：`ask.js` 把 `register / consumed / wait-end / giveup` 四类事件写入
-  `.codebuddy/temp/qq-ask-ledger.json`；Stop 侧读该台账，四条同时成立才拦（每 `#N` 只拦一次）：
+  `.codebuddy/temp/qq-ask-ledger.json`；Stop 侧读该台账，**五条**同时成立才拦（每 `#N` 只拦一次）：
   ① 有 `register` 且该 id **未 consumed**、**未 giveup**、未超 90 分钟窗口；
   ② 该登记不是 `--handoff`（模式 B 由服务端起 headless 消费）；
   ③ 该登记之后本会话**没有派发过 waiter 成员**（模式 D 的消费者是成员 `send_message`）；
-  ④ 同一会话的同一 `#N` 尚未被拦过（防「拦→重跑→再拦」livelock）。
+  ④ 同一会话的同一 `#N` 尚未被拦过（防「拦→重跑→再拦」livelock）；
+  ⑤ **该登记归属本会话**（`register.conv` 与 Stop 的 `session_id`/`convId` 归一后相等）。
+- ★ **⑤ 归属判据（2026-12-15 · 跨会话误拦修复）**：`conv` 与 `session_id` 形态不统一（32 位 hex / 36 位 dashed
+  并存）⇒ 比较前**必须归一**（去横线 + 小写）。**归属不明一律放行**（记 `ASK_MATCH=none-owner`），
+  **禁止**退化为「台账里最新一条未消费登记」的全局兜底 —— 该兜底已于 2026-12-15 删除，
+  它是「一个会话的确认项拦下所有会话」的根因（2026-12-09 一天 5 个会话被同一 `#5` 误拦）。
+  代价（已知并接受）：无 `CODEBUDDY_SESSION_ID` 的外部终端/headless 直登记、且不经 Agent shell 通道的 ask
+  不再被拦（fail-open）；归属不明时的提示模型看不到（Stop 只有 `exit 2` 的 stderr 回灌），只留日志。
+- ★ **⑥ PostToolUse 权威 bind（2026-12-15 · 方案 B）**：`team-wait-guard.mjs --bind-ask` 挂到 PostToolUse
+  （matcher 收窄为 `Bash|execute_command`；实测 Read 也会触发该事件，故禁用通配 matcher），从 ask.js 的 shell 返回
+  解析 `#id`，用 hook 自身的 `session_id` 把归属钉死，单行 append 到独立文件
+  `.codebuddy/temp/qq-ask-bind.jsonl`（append-only JSONL；**禁止**写进 ask 台账 `.codebuddy/temp/qq-ask-ledger.json` —— 其 RMW + 尾部裁剪
+  会与 hook 双写互吞事件）。
+  **判定口径 = register 优先**：bind 与 register 不同源时一律取 register（bind 优先会把 A 的确认项算到 B，正是
+  跨会话误拦本身），仅留痕 `conflict=1`；只有实测 bind 归属与 Stop 的 `session_id` 归一后相等，才可放开为 bind 优先。
+  bind 仅在「不早于 register」（约早 1s 内仍算 fresh）时生效（服务重启后 id 会从 1 复用 ⇒ 旧 bind 必须失效）；
+  同 `tool_use_id` 幂等；命令须含 `ask.js` + `--prompt`、输出须含强签名（`#id=`+`#ts=`，或 `--json` 的 `"id":N`），
+  且台账须存在窗口内同 id 的 register。**归属不明一律放行**（fail-open，同 ⑤）。
+  **回滚**：删 `.codebuddy/temp/qq-ask-bind.jsonl` 即等于「无 bind」，回到 register 口径，台账无需迁移。
 - **为什么由登记方写台账、而不是 hook 解析命令行**：PreToolUse 阶段拿不到 `#N`（服务端分配、只出现在工具返回）；
   按 `ask.js` 字面匹配会把 `Get-Content …ask.js` 之类全记成登记（误拦概率≈1）；包装调用又会完全不命中。
 - **明确不做**：Stop 侧**不能唤醒/续跑**原会话（IDE 不可外部注入）⇒ 只是「事后拦一次 + 防丢」，

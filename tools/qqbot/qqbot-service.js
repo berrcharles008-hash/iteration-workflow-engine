@@ -1057,6 +1057,33 @@ function transcriptDir() {
 }
 
 /**
+ * ★ FIX-44（2026-12-15）：会话标识归一 —— 全服务唯一口径。
+ *
+ * 病根（§14 p.session 兜底错配）：同一「会话」在不同链路里至少有 4 种形态：
+ *   ① 裸 36 位 dashed UUID（transcript 文件名 / ask.js 的 CODEBUDDY_SESSION_ID）
+ *   ② 裸 32 位 hex（2026-11-27 前的旧会话目录名）
+ *   ③ 会话目录**全路径**（history 源的 topConvDirs 返回 `…/projects/<ws>/<convId>`）
+ *   ④ 空串（ask.js 未传 session ⇒ 服务端兜底前的中间态）
+ * 旧代码一律用裸 `===` 比较 ⇒ ③ 与 ① 永不相等、①② 形态互换时也判不等 ⇒
+ * 「本会话有未决拍板项 ⇒ 不登记静置邀请」这道闸**静默失效**（等待期收到静置邀请 ⇒
+ * 用户误确认 ⇒ headless 与原会话双写撞车，2026-09-29 RESUME-1·D 修过的同一类）。
+ *
+ * 归一 = 取 basename + 去 `.jsonl` 后缀 + 去横线 + 小写；空值恒不相等（防 '' === '' 误命中）。
+ */
+function sessKey(v) {
+  let s = String(v == null ? '' : v).trim();
+  if (!s) return '';
+  s = s.replace(/\.jsonl$/i, '');
+  if (s.indexOf('/') >= 0 || s.indexOf('\\') >= 0) s = path.basename(s);
+  return s.toLowerCase().replace(/-/g, '');
+}
+/** 两会话标识是否指向同一会话（归一后比较；任一为空 ⇒ false）。 */
+function sameSess(a, b) {
+  const x = sessKey(a), y = sessKey(b);
+  return !!x && !!y && x === y;
+}
+
+/**
  * ★ FIX-43（2026-12-07）：transcript 会话清单（按 mtime 降序）。
  *   用途：log 源的活动时间与「会话单元」都改由这里提供 —— IDE 日志每 30s 写
  *   [RENDERER-MEMORY]/[MsgCenter] 等后台行，不能代表 agent 活动；transcript 只有
@@ -1409,7 +1436,8 @@ function watchLoop() {
         }
         const idleSec = Math.round(idleS / 1000);
         // ★ FIX-17b：按「会话」去重（同一会话已有未决 idle 项才跳过）—— 多会话并行时各自登记、互不吞并
-        const idlePending = [...pending.values()].some((p) => p.status === 'pending' && p.kind === 'idle' && p.session === sess);
+        // ★ FIX-44：改 sameSess 归一比较（原裸 === 在 history 源全路径 key 下永不命中 ⇒ 去重失效）
+        const idlePending = [...pending.values()].some((p) => p.status === 'pending' && p.kind === 'idle' && sameSess(p.session, sess));
         // ★ FIX-36（2026-09-20）：登记前三闸 —— 治「在干活也被判静置」；成本从低到高，命中即跳过。
         //   不写 lastNotified ⇒ 条件消失后下次扫描自动补发（自愈，无需人工干预）。
         if (b.cooldownUntil && Date.now() < b.cooldownUntil) {                    // ① 会话冷却（结算后 N 分钟不重发）
@@ -1434,8 +1462,11 @@ function watchLoop() {
         //   ★ 必须按会话过滤（p.session === sess）：否则别的会话一条 2h 期 irreversible 项会**全局**压掉本会话邀请
         //     （FIX-25/26 已修过的事故类）。watcher.skipIdleWhenOpenAsk=false 可关闭本闸。
         if (WATCH.skipIdleWhenOpenAsk) {
+          // ★ FIX-44：sameSess 归一 —— 这是 §14 的**主病灶**：p.session 来自兜底（最近活跃会话），
+          //   sess 来自 activity 桶 key（history 源是全路径）⇒ 裸 === 双向都错：
+          //   ① B 会话的邀请被 A 的 ask 无故压掉；② A 自己的 ask 不产生抑制 ⇒ 等待期仍收到邀请。
           const openAsk = [...pending.values()].some((p) =>
-            p.status === 'pending' && p.kind !== 'idle' && p.session === sess);
+            p.status === 'pending' && p.kind !== 'idle' && sameSess(p.session, sess));
           if (openAsk) {
             log('IDLE SKIP: 本会话有未决拍板项（agent 等回复 / 模式 D）⇒ 不登记 session=' + path.basename(sess).slice(0, 8));
             continue;
@@ -1903,7 +1934,7 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
     const sw = !(cfg.push && cfg.push.stackWarn === false);
     if (sw && rec.session && rec.kind !== 'idle') {
       for (const prev of pending.values()) {
-        if (prev && prev.id !== id && prev.session === rec.session && prev.status === 'pending'
+        if (prev && prev.id !== id && sameSess(prev.session, rec.session) && prev.status === 'pending'
             && (prev.kind === 'ask' || prev.kind === 'decision')) {
           log('[ASK STACK] 同会话已有 #' + prev.id + ' 未答复（kind=' + (prev.kind || '-') + '）→ 本次 #' + id);
           break;
@@ -2787,7 +2818,7 @@ function supersedeIdlePending(session) {
   let n = 0, skipped = 0;
   for (const p of pending.values()) {
     if (p.status !== 'pending' || p.kind !== 'idle') continue;
-    if (session && p.session && p.session !== session) { skipped++; continue; }
+    if (session && p.session && !sameSess(p.session, session)) { skipped++; continue; }
     p.status = 'superseded';
     if (p.timer) clearTimeout(p.timer);
     writeAnswer(p, 'superseded');
@@ -2810,8 +2841,14 @@ function supersedeIdlePending(session) {
  */
 function sessionIdleMs(p) {
   const s = p && p.session;
-  if (!s || !WATCH.activity.has(s)) return -1;
-  return Date.now() - WATCH.activity.get(s).lastActivity;
+  if (!s) return -1;
+  // ★ FIX-44：activity 的 key 可能是全路径（history 源）或裸 id（log 源）⇒ 归一遍再查；
+  //   直接 has() 在形态错配时恒 false ⇒ 返回 -1（fail-open）⇒ 确认闸门被绕过。
+  if (WATCH.activity.has(s)) return Date.now() - WATCH.activity.get(s).lastActivity;
+  for (const kv of WATCH.activity) {
+    if (sameSess(kv[0], s)) return Date.now() - kv[1].lastActivity;
+  }
+  return -1;
 }
 /**
  * ★ FIX-36：待确认项「结算」⇒ 给所属会话打冷却。
@@ -2820,7 +2857,11 @@ function sessionIdleMs(p) {
 function noteSettled(p) {
   try {
     if (!p || p.kind !== 'idle' || !p.session) return;
-    const b = WATCH.activity.get(p.session);
+    // ★ FIX-44：归一遍再查（形态错配时 get() 恒 undefined ⇒ 冷却从未真正生效 ⇒ 补发风暴）
+    let b = WATCH.activity.get(p.session);
+    if (!b) {
+      for (const kv of WATCH.activity) { if (sameSess(kv[0], p.session)) { b = kv[1]; break; } }
+    }
     if (b) b.cooldownUntil = Date.now() + WATCH.idleCooldownMs;
   } catch (e) {}
 }

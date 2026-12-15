@@ -336,7 +336,13 @@ const body = JSON.stringify({
   handoffPrompt: a.handoffPrompt || '',
   options: OPTIONS,                                        // ★ FIX-31
   recommend: RECOMMEND,                                    // ★ FIX-31
-  session: a.session || '',                                // ★ session-hub v2：显式 session 优先于服务端兜底（/request 仅在缺失时补 WATCH.lastConv）
+  // ★ FIX-44（2026-12-15）：显式 session 优先，缺省回落到**本进程自己**的会话 id。
+  //   病根（§14）：此处原为 `a.session || ''`，未传 --session 时一律空 ⇒ 服务端只能拿
+  //   `WATCH.lastConv`（最近活跃会话）兜底 ⇒ p.session 指向的可能不是登记方：
+  //   ① B 会话的静置邀请被 A 的 ask 无故压掉；② A 自己的 ask 不产生抑制 ⇒ 等待期仍收到
+  //   静置邀请 ⇒ 用户误确认 ⇒ headless 与原会话双写撞车（RESUME-1·D 同类）。
+  //   convId() 读 CODEBUDDY_SESSION_ID/CLAUDE_SESSION_ID（与台账 conv 同源，实测 27/27 准确）。
+  session: a.session || convId() || '',
   basis: a.basis || '',                                    // ★ 方式2d：内联拍板依据文本（服务端截 1200 字 + 渲染到消息尾部）
   docPath: a.docPath || '',                                // ★ 方式2d：拍板依据文档链接（服务端校验 + 渲染到 QQ 消息尾部）
 });
@@ -356,7 +362,10 @@ const req = http.request({
     // ★ TOOL-QQWAIT-2：登记即入台账 —— Stop 侧据此判「本会话登记了 ask 但无人消费」。
     //   台账由**登记方自己写**（不是 hook 解析命令行）：hook 在 PreToolUse 拿不到 #id，
     //   且文本匹配会把 Get-Content/Select-String 之类全记成登记。
-    ledgerAppend({ id: j.id, conv: convId(), event: 'register', kind: (a.kind || (OPTIONS.length ? 'decision' : 'ask')), handoff: !!a.handoff, waitSec: WAIT_SEC });
+    // ★ 2026-12-15：register 追加 convSource（env/empty）——纯诊断字段，供审计身份来源。
+    //   归属判定只认台账 conv + PostToolUse bind（见 team-wait-guard.mjs）；本字段不改任何判定。
+    const regConv = convId();
+    ledgerAppend({ id: j.id, conv: regConv, event: 'register', kind: (a.kind || (OPTIONS.length ? 'decision' : 'ask')), handoff: !!a.handoff, waitSec: WAIT_SEC, convSource: regConv ? 'env' : 'empty' });
     // ★ 登记 + 等待在同一进程内完成 —— waiting-protocol §2「登记 ≠ 等待」铁律的机制保证。
     //   `--no-wait` 已在文件头硬拒 ⇒ 本分支是**唯一**路径（代码里不再存在"只登记"的分支）。
     if (!a.json) {
