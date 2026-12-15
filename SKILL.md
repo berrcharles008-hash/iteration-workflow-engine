@@ -10,7 +10,7 @@ description: |
   ★ 多 Story 并行模式触发词
 version: "2.2.1"
 config:
-  specs_dir: requirements/
+  specs_dir: docs/requirements/
   specs_fallback_dirs:
     - .codebuddy/specs/
   # 活文档知识库根目录（L1/L2/L3 自动生成）
@@ -48,7 +48,7 @@ config:
 
 | # | 对象 | 纪律 |
 |:--:|------|------|
-| 1 | 规格/计划类（`requirements/`、`03-技术方案.md`、任务清单） | 先 `search_content` 定位 → 再 `read_file offset/limit` 只读命中区间 |
+| 1 | 规格/计划类（`docs/requirements/`、`03-技术方案.md`、任务清单） | 先 `search_content` 定位 → 再 `read_file offset/limit` 只读命中区间 |
 | 2 | 状态文件（`state.yaml`） | 只读 `current_phase` / `phase_steps` / `tasks_*` 区间（~50 行），禁全文回读；★ **写入优先走 `scripts/state-apply.py`**（意图式命令，省 1 个 step；见 `engine/state/state-protocol.md` §9.6）|
 | 3 | 源码 | 仅在"即将编辑 / 落盘前核对"时读，只读待替换片段，禁预读整个类文件 |
 | 4 | 引擎文件 | 只读**当前步骤**涉及的文件，禁"预读全套"；**到达确认等待点时**读 `engine/collab/waiting-protocol.md`（全确认点统一等待细则） |
@@ -119,7 +119,7 @@ python "scripts/state-apply.py" freeze-restore --dry-run                    # �
 | 修改代码/审查代码 | 重量 | 全量加载 | — |
 | 分析需求 | 重量 | 全量加载 | — |
 | 初始化知识库/gen-kb | 中等 | project.manifest.yaml、`gen-knowledge-base.py --check` | 核心协议文件 |
-| 需求看板/看板 | 轻量 | `docs/iterations/BOARD.md` §五、`requirements/待排期需求登记.md` | 核心协议文件 |
+| 需求看板/看板 | 轻量 | `docs/iterations/BOARD.md` §五、`docs/requirements/待排期需求登记.md` | 核心协议文件 |
 
 ## ★ 门禁规则（一句话摘要）
 
