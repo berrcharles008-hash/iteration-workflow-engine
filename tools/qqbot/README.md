@@ -1907,6 +1907,7 @@ node tools/qqbot/ask.js --probe --json     # 机读
 |:--|:--|:--|
 | `projectName` | `""`（代码默认） | 项目名（如 0003=`专病中心` / 0010=`静配中心`），用于出站消息的项目标识前缀；实例见对应 `daemon.config.json` |
 | `requestTimeoutMarginMs` | `0`（代码默认，**推荐值 600000**） | 有效期固定余量：**仅** `kind ∈ {ask, decision, gate}` 或空 `kind`，且请求有效期（`base`）≤ 默认 `requestTimeoutMs`（600000）时生效，实际有效期 = `base + margin`；`shutdown`/`sleep`/`idle` 等窗口不变 |
+| `requestTimeoutGateMarginMs` | 缺键时回退 `requestTimeoutMarginMs` | ★ REQ-033：`kind=gate` 专用余量，**无条件叠加**（显式 `--timeoutMs` 也叠加）；按键存在性判定，写 `0` = 显式关闭 |
 
 ### `latency-report.js`（回复时延分布统计，只读）
 
@@ -1925,6 +1926,19 @@ node tools/qqbot/latency-report.js --dir <tools/qqbot目录> # 指定数据目�
 
 - `inbox.jsonl`：带 `taskId` 的答复/结案行增 `createdAt`（ISO）、`latencyMs`（ms 或 `null`；`result === 'expired'` 记 `null`）。
 - `runtime/notify-log.jsonl`：末尾增 `created_at`（ISO）、`latency_ms`（ms 或 `null`）；`writeAnswer` 对每个结案项追加一行 `phase:"answer"`（带原 `ref`/`kind`/`what`、`created_at`、`latency_ms`）；`resolveLedger` 归并投递状态时跳过 `phase === 'answer'` 行（不影响既有三态/台账统计）。
+
+### ★ 迭代 2026-12-17-003：延迟口径拆分与窗口可见（REQ-033）
+
+- **三段时刻**：`createdAt`（登记）/ `acceptedAt`（QQ 接口受理，仅 `judgment=success` 落）/ `answeredAt`（答复）。
+  派生 `replyLatencyMs`（登记→答复，兼容别名仍为 `latencyMs`）、`submitLatencyMs`（登记→接口受理）、
+  `deliveryLatencyMs`（登记→用户可见，**QQ 无下行回执 ⇒ 恒 `null`**，`deliverySource="no-receipt"`）。
+- **卡片时刻**：待确认卡正文末尾渲染 `⏱ 登记 MM-DD HH:MM:SS · 到期 MM-DD HH:MM:SS（剩余 Nmin）`；
+  补发消息复用首次文案，不重算到期时刻。
+- **`[ASK #N]` 日志行**：追加 `timeoutMs=` / `marginMs=` / `kind=` / `createdAt=`（`id=` 之后追加，前缀正则不受影响）。
+- **报告口径**：`overall/byDay. windowConsumed` = 答复延迟 ÷ 该卡有效窗口（分母取 `[ASK]` 的 `timeoutMs=`；
+  历史行缺失记 `n/a`）；`timeouts` 区块按日/按 kind 单列，不入延迟分位；`byKind` 统一按 `kind`，
+  notify-log 为主源、inbox 兜底并按 `ref` 去重。
+- **`/pending` 新增**：`acceptedAt` / `expiresAt` / `marginAppliedMs` / `requestedTimeoutMs`（旧消费方只解构已知键）。
 
 ### 其他行为变更
 

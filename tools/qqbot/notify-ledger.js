@@ -1,6 +1,7 @@
 'use strict';
 // notify-ledger.js —— 推送台账读写层（REQ-009b / T1-1）：append-only JSONL，字段序固定
-// ts,kind,session,what,via,status,errcode,message_id,ref,phase,verified,verified_at,created_at,latency_ms；绝不抛出；归档只读。
+// ts,kind,session,what,via,status,errcode,message_id,ref,phase,verified,verified_at,created_at,latency_ms,
+// accepted_at,timeout_ms,submit_latency_ms,reply_latency_ms,delivery_source；绝不抛出；归档只读。
 const fs = require('fs');
 const path = require('path');
 
@@ -31,6 +32,12 @@ function append(rec) {
       verified_at: f.verified_at === undefined ? null : f.verified_at,
       created_at: f.created_at === undefined ? null : f.created_at,
       latency_ms: f.latency_ms === undefined ? null : f.latency_ms,
+      // ★ REQ-033：三段口径字段（旧消费方只取已有关键，追加不影响）
+      accepted_at: f.accepted_at === undefined ? null : f.accepted_at,
+      timeout_ms: f.timeout_ms === undefined ? null : f.timeout_ms,
+      submit_latency_ms: f.submit_latency_ms === undefined ? null : f.submit_latency_ms,
+      reply_latency_ms: f.reply_latency_ms === undefined ? null : f.reply_latency_ms,
+      delivery_source: f.delivery_source === undefined ? null : f.delivery_source,
     };
     fs.mkdirSync(DIR, { recursive: true });
     try { if (fs.statSync(FILE).size > MAX_BYTES) console.error('[WARN] notify-log.jsonl > 1MB (archive pending)'); } catch (e) {}

@@ -88,12 +88,23 @@ function logInbox(o) {
       const p = pending.get(Number(rec.taskId));
       if (p && p.createdAt) {
         const r = rec.result;
-        if (r === 'expired') {
+        const isExpired = r === 'expired';
+        const isAnswered = ['confirmed', 'cancelled', 'defer-ide', 'text-reply', 'choice-reply'].indexOf(r) >= 0;
+        if (isExpired || isAnswered) {
+          // ★ REQ-033：仅结案类行补 kind/ref/timeoutMs 与三段延迟（不影响 handoff/心跳等旁路行）
+          if (rec.kind === undefined) rec.kind = p.kind || '';
+          if (rec.ref === undefined) rec.ref = p.ref || null;
+          if (rec.timeoutMs === undefined) rec.timeoutMs = Number(p.timeoutMs) || 0;
           rec.createdAt = new Date(p.createdAt).toISOString();
+          rec.submitLatencyMs = p.acceptedAt ? Math.max(0, p.acceptedAt - p.createdAt) : null;
+          rec.replyLatencyMs = null;
+        }
+        if (isExpired) {
           rec.latencyMs = null;
-        } else if (['confirmed', 'cancelled', 'defer-ide', 'text-reply', 'choice-reply'].indexOf(r) >= 0) {
-          rec.createdAt = new Date(p.createdAt).toISOString();
-          rec.latencyMs = Math.max(0, Date.now() - p.createdAt);
+        } else if (isAnswered) {
+          const reply = Math.max(0, Date.now() - p.createdAt);
+          rec.latencyMs = reply;
+          rec.replyLatencyMs = reply;
         }
       }
     }
@@ -1829,6 +1840,12 @@ function renderRequestText(rec) {
   for (const r of R) L.push(r);
   const t = timeoutLabel(rec.timeoutMs);
   if (t) L.push('⏳ ' + t + '内有效，超时自动取消');
+  // ★ REQ-033 ②：显式登记/到期时刻（迟到时用户可自判剩余窗口；补发复用同一文案）
+  if (rec.createdAt && Number(rec.timeoutMs) > 0) {
+    const exp = Number(rec.createdAt) + Number(rec.timeoutMs);
+    L.push('⏱ 登记 ' + fmtTsSec(rec.createdAt) + ' · 到期 ' + fmtTsSec(exp)
+      + '（剩余 ' + Math.max(0, Math.round((exp - Date.now()) / 60000)) + 'min）');
+  }
   // ★ 方式2d（2026-11-27 用户口径）：依据来源 = 事项自身上下文，不再按当前阶段自动推断。
   //   ① basis 内联文本（短依据直接可读，不必点链接）② docPath 精确页（长文/对照表）
   //   二者可并存；都没有 ⇒ 整段省略（不附链接、不附列表页）。
@@ -1889,9 +1906,19 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
   clearStaleAnswer(id);
   const base = timeoutMs || cfg.requestTimeoutMs || 600000;
   const margin = Number(cfg.requestTimeoutMarginMs) > 0 ? Number(cfg.requestTimeoutMarginMs) : 0;
-  const marginKind = ['ask', 'decision', 'gate', ''].indexOf(String(kind || '')) >= 0;
-  const marginApplies = margin > 0 && marginKind && base <= (Number(cfg.requestTimeoutMs) || 600000);
-  const t = marginApplies ? base + margin : base;
+  // ★ REQ-033 ④：gate 卡无条件叠加专用余量（按键存在性判定，`0` = 显式关闭）；
+  //   其余用户卡维持旧条件（base ≤ 默认值）以免误延长长窗口卡。
+  const gateMarginRaw = Object.prototype.hasOwnProperty.call(cfg, 'requestTimeoutGateMarginMs')
+    ? Number(cfg.requestTimeoutGateMarginMs) : NaN;
+  const gateMargin = Number.isFinite(gateMarginRaw) ? Math.max(0, gateMarginRaw) : margin;
+  const kindKey = String(kind || '');
+  const isGate = kindKey === 'gate';
+  const marginKind = ['ask', 'decision', 'gate', ''].indexOf(kindKey) >= 0;
+  const marginApplies = isGate
+    ? gateMargin > 0
+    : (margin > 0 && marginKind && base <= (Number(cfg.requestTimeoutMs) || 600000));
+  const marginAppliedMs = marginApplies ? (isGate ? gateMargin : margin) : 0;
+  const t = marginApplies ? base + marginAppliedMs : base;
   // ★ FIX-35：登记「任务域水位」基线（仅 handoff 项需要；供确认时判断「该迭代是否被推进」）
   const iterId = (o.iterId !== undefined) ? o.iterId : (o.handoff ? readActiveIterationId() : '');
   const taskMarkAt = (o.taskMarkAt !== undefined) ? o.taskMarkAt : (o.handoff ? readTaskMark(iterId) : null);
@@ -1934,6 +1961,8 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
     basis: String(o.basis || '').slice(0, 1200),               // ★ 方式2d：内联拍板依据（与 docPath 可并存；空 ⇒ 不渲染）
     originPrompt: '',                                          // ★ FIX-31：接管时保留原题面（doFreeReply/doChoice 填充）
     replyLabel: '',                                            // ★ FIX-31：接管文件里的「你的回复」（取代硬编码）
+    marginAppliedMs: marginAppliedMs,                          // ★ REQ-033：本次叠加的余量（0 = 未叠加）
+    acceptedAt: 0, acceptedOk: false,                          // ★ REQ-033：QQ 接口受理时刻（仅 success）
     createdAt: Date.now(), status: 'pending', timer: null,
     resendTimer: null, resent: false,
     // ★ REQ-029：投递可观测 —— ref 是台账/答案对账的唯一定位键；delivery 由发送旁路写入，
@@ -2009,9 +2038,13 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
     .then((r) => {
       const d = judgeDelivery(r);
       rec.delivery = d;
+      // ★ REQ-033 ①：仅接口受理成功才落 acceptedAt（失败/未验证不得伪造 submitLatencyMs）
+      if (d.state === 'success') { rec.acceptedAt = Date.now(); rec.acceptedOk = true; }
       log('[ASK #' + id + '] HTTP ' + (r && r.status) + ' judgment=' + d.state
         + ' errcode=' + (d.errcode == null ? '-' : d.errcode)
-        + ' id=' + (d.messageId || '-'));
+        + ' id=' + (d.messageId || '-')
+        + ' timeoutMs=' + t + ' marginMs=' + marginAppliedMs
+        + ' kind=' + (rec.kind || '-') + ' createdAt=' + rec.createdAt);
       try {
         ledger.append({
           kind: rec.kind, session: rec.session || '', what: String(text || '').replace(/\s+/g, ' ').slice(0, 120),
@@ -2026,6 +2059,8 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
       // ★ 异常唯一归属在这里（judgeDelivery 只管 {status,json}，不与本分支双写）
       const d = { state: 'unverified', errcode: 'EXCEPTION', messageId: '' };
       rec.delivery = d;
+      rec.acceptedAt = 0;
+      rec.acceptedOk = false;
       log('[ASK ERR] #' + id + ' ' + (e && e.message ? e.message : e));
       try {
         ledger.append({
@@ -2141,12 +2176,24 @@ function writeAnswer(p, answer, text, choice) {
     const dir = answerDirAbs();
     fs.mkdirSync(dir, { recursive: true });
     const settleAt = Date.now();
-    const latencyMs = (answer === 'timeout' || answer === 'superseded') ? null
+    // ★ REQ-033 ①：三段口径 —— reply（登记→答复）/ submit（登记→接口受理）/ delivery（无回执，恒 null）
+    const replyLatencyMs = (answer === 'timeout' || answer === 'superseded') ? null
       : (p.createdAt ? Math.max(0, settleAt - p.createdAt) : null);
+    const submitLatencyMs = (p.acceptedAt && p.createdAt)
+      ? Math.max(0, p.acceptedAt - p.createdAt) : null;
+    const timeoutMs = Number(p.timeoutMs) || 0;
+    const latencyMs = replyLatencyMs;                       // 兼容别名（hub / 旧报告）
     const rec = { id: p.id, answer: answer, ts: new Date().toISOString(), prompt: p.prompt || '', kind: p.kind || '',
       session: p.session || '',
       createdAt: p.createdAt ? new Date(p.createdAt).toISOString() : null,
+      acceptedAt: p.acceptedAt ? new Date(p.acceptedAt).toISOString() : null,
+      acceptedOk: !!p.acceptedOk,
       answeredAt: new Date(settleAt).toISOString(),
+      timeoutMs: timeoutMs,
+      replyLatencyMs: replyLatencyMs,
+      submitLatencyMs: submitLatencyMs,
+      deliveryLatencyMs: null,                              // ★ 无下行回执：不可测，显式 null
+      deliverySource: 'no-receipt',
       latencyMs: latencyMs };                               // ★ session-hub v2：答复落盘带 session（hub 会话详情按此关联问答）
     Object.assign(rec, answerMeta(answer, p));               // ★ TOOL-ANSWERKIND：answerKind / allowed / hint（+visibleKey/Label）
     // ★ FIX-17d：自由文本答复（answer='text'）时携带原文，供 wait-answer.ps1 / poll-answer.js 消费
@@ -2166,7 +2213,12 @@ function writeAnswer(p, answer, text, choice) {
           message_id: dv && dv.messageId ? dv.messageId : null,
           ref: p.ref || null, phase: 'answer',
           created_at: p.createdAt ? new Date(p.createdAt).toISOString() : null,
-          latency_ms: latencyMs });
+          latency_ms: latencyMs,
+          accepted_at: p.acceptedAt ? new Date(p.acceptedAt).toISOString() : null,
+          timeout_ms: timeoutMs,
+          submit_latency_ms: submitLatencyMs,
+          reply_latency_ms: replyLatencyMs,
+          delivery_source: 'no-receipt' });
       } catch (e) { log('[LEDGER ERR] ' + (e && e.message ? e.message : e)); }
     }
     // ★ FIX-45（2026-10-11）：答案回传直连 —— 有活跃 headless job 时把答复注入该 job。
@@ -3511,6 +3563,10 @@ function startHttp() {
       res.end(JSON.stringify([...pending.values()].map((p) => ({ id: p.id, status: p.status, prompt: p.prompt,
         kind: p.kind || '', options: p.options || [], recommend: p.recommend || '', timeoutMs: p.timeoutMs || 0,
         session: p.session || '', createdAt: p.createdAt || 0,
+        // ★ REQ-033：三段口径与余量（hub 只解构已知键，多余字段不影响渲染）
+        acceptedAt: p.acceptedAt || 0, requestedTimeoutMs: p.requestedTimeoutMs || 0,
+        marginAppliedMs: p.marginAppliedMs || 0,
+        expiresAt: p.createdAt && p.timeoutMs ? (p.createdAt + p.timeoutMs) : 0,
         // ★ REQ-029：投递状态 + 对账键（hub 的 dialogFlow 只解构已知键，多余字段不影响渲染）
         ref: p.ref || null, delivery: p.delivery || null }))));   // ★ session-hub v2：对话流需 session + 登记时间
       return;
@@ -3943,6 +3999,11 @@ function parseClockAt(s) {
 function fmtTsMs(ms) {
   const d = new Date(Number(ms) || 0), p = pad2;
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+/** ★ REQ-033：到秒的本地时（卡片登记/到期行用） */
+function fmtTsSec(ms) {
+  const d = new Date(Number(ms) || 0), p = pad2;
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 }
 /** 关机命令计划：模板 {delay} 替换（delay 强制 1~3600 整数 ⇒ 无注入面） */
 function shutdownPlan() {

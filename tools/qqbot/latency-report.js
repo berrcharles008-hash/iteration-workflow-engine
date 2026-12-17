@@ -8,16 +8,18 @@
  *
  * 口径（用户裁定 Q-2）：
  *   - 只统计**真实回复**的时延；`timeout`（超时无回复）不计入延迟分布，记 latencyMs=null；
- *   - 超时率单列 = timeout / total（total = service.log 中已配对结案的 ASK 数）；
+ *   - ★ REQ-033：延迟口径 = 登记→答复（answer−ASK）；`windowConsumed` = 该延迟 ÷ 有效窗口
+ *     （分母=`[ASK #N]` 行的 `timeoutMs=`；历史行缺失 ⇒ 记 n/a，不用默认值猜）；
+ *   - ★ REQ-033：超时单列 = timeout / total（total = service.log 中已配对结案的 ASK 数）；
  *   - 数据源（缺文件不报错，视为空）：
  *       1) service.log：`YYYY-MM-DD HH:MM:SS [ASK #N] ...` 与 `[ANSWER #N] <reason>`
  *          按 #id 用栈配对最近未配对的 ASK（处理重启后 id 复用）；
  *          `reason === 'timeout'` 记 null，其余 latencyMs = answerTs - askTs (ms)；
  *          记录 date（ASK 日期）与 reason。--since/--until/--days 按 ASK 日期过滤。
- *       2) inbox.jsonl：带数字 `latencyMs` 的行按 `result` 归入 byKind；
+ *       2) inbox.jsonl：带数字 `latencyMs` 的行按 `kind` 归入 byKind（REQ-033 起）；
  *          `latencyMs: null` 计入无回复样本。
  *       3) runtime/notify-log.jsonl：`phase === 'answer'` 行，数字 `latency_ms` 按 `kind`
- *          归入 byKind；`latency_ms: null` 计入无回复样本。
+ *          归入 byKind；与 inbox 双写 ⇒ 按 `ref` 去重；`latency_ms: null` 计入无回复样本。
  *   - 仅对非 null 延迟数组计算 n / min / p50 / p90 / max / avg（最近秩法）。
  *   - --days N：以当前日期为基准取最近 N 天（since = today - N 天）；显式 --since 优先。
  */
@@ -59,8 +61,8 @@ function parseLocalTs(dateStr, timeStr) {
   return Number.isFinite(t) ? t : null;
 }
 
-/** 统计工具：对非 null 延迟数组计算 n/min/p50/p90/max/avg（最近秩法） */
-function calcStats(arr) {
+/** 统计工具：对非 null 延迟数组计算 n/min/p50/p90/max/avg（最近秩法；decimals 供比率列用） */
+function calcStats(arr, decimals) {
   const a = (arr || []).filter((x) => typeof x === 'number' && Number.isFinite(x));
   if (!a.length) {
     return { n: 0, min: null, p50: null, p90: null, max: null, avg: null };
@@ -68,7 +70,8 @@ function calcStats(arr) {
   const s = a.slice().sort((x, y) => x - y);
   const pick = (p) => s[Math.min(s.length - 1, Math.max(0, Math.ceil(p * s.length) - 1))];
   const sum = s.reduce((acc, v) => acc + v, 0);
-  const r = (v) => Math.round(v * 10) / 10;
+  const k = Math.pow(10, Number.isFinite(decimals) ? decimals : 1);
+  const r = (v) => Math.round(v * k) / k;
   return {
     n: s.length,
     min: r(s[0]),
@@ -101,7 +104,16 @@ function parseServiceLog(text) {
     if (m) {
       const id = Number(m[1]);
       if (!stacks.has(id)) stacks.set(id, []);
-      stacks.get(id).push({ ts, date });
+      // ★ REQ-033：ASK 行新增 timeoutMs/kind/createdAt（缺省按 0/''）
+      const tmo = /timeoutMs=(\d+)/.exec(rest);
+      const kd = /kind=([A-Za-z0-9_-]+)/.exec(rest);
+      const cr = /createdAt=(\d+)/.exec(rest);
+      stacks.get(id).push({
+        ts, date,
+        askTs: cr ? Number(cr[1]) : ts,
+        timeoutMs: tmo ? Number(tmo[1]) : 0,
+        kind: kd ? String(kd[1]) : ''
+      });
       continue;
     }
 
@@ -115,7 +127,8 @@ function parseServiceLog(text) {
       const ask = st.pop(); // 最近未配对的 ASK（重启后 id 复用安全）
       const isTimeout = /^timeout$/i.test(reason);
       const latencyMs = isTimeout ? null : (ts - ask.ts);
-      out.push({ id, date: ask.date, ts: ask.ts, reason, latencyMs });
+      out.push({ id, date: ask.date, ts: ask.ts, askTs: ask.askTs,
+        timeoutMs: ask.timeoutMs, kind: ask.kind, reason, latencyMs });
     }
   }
   return out;
@@ -144,13 +157,17 @@ function collect(opts) {
   const o = opts || {};
   const dir = o.dir || __dirname;
 
-  // 1) service.log（按 ASK 日期过滤）
+  // 1) service.log（按 ASK 日期过滤）—— 总体/按日/窗口消耗率的唯一配对源
   const pairs = parseServiceLog(readText(path.join(dir, 'service.log')))
     .filter((r) => inRange(r.date, o.since, o.until));
 
   const dayNums = {};          // date -> number[]
+  const dayWin = {};           // date -> ratio[]
   const dayMeta = {};          // date -> {total, timeout}
   const logNums = [];
+  const winNums = [];
+  const timeoutByDay = {};
+  const timeoutByKind = {};
   let timeout = 0;
   for (const r of pairs) {
     if (!dayMeta[r.date]) dayMeta[r.date] = { total: 0, timeout: 0 };
@@ -158,42 +175,59 @@ function collect(opts) {
     if (r.latencyMs == null) {
       timeout++;
       dayMeta[r.date].timeout++;
+      timeoutByDay[r.date] = (timeoutByDay[r.date] || 0) + 1;
+      const tk = r.kind || 'unknown';
+      timeoutByKind[tk] = (timeoutByKind[tk] || 0) + 1;
     } else {
       logNums.push(r.latencyMs);
       (dayNums[r.date] = dayNums[r.date] || []).push(r.latencyMs);
+      if (r.timeoutMs > 0) {
+        const ratio = r.latencyMs / r.timeoutMs;
+        winNums.push(ratio);
+        (dayWin[r.date] = dayWin[r.date] || []).push(ratio);
+      }
     }
   }
 
-  // 2) inbox.jsonl（新字段：result / createdAt / latencyMs）
-  const inboxNums = {};
+  // 2) byKind：notify-log 为**主源**（REQ-029 起每张已登记卡都有 ref），inbox 仅作兜底；
+  //    两源双写 ⇒ 按 ref 去重。历史 inbox 行无 kind/ref，与 notify 行无法配对，故不并算（避免重复）。
+  const inboxRows = [];
   let inboxNoReply = 0;
   eachJsonl(path.join(dir, 'inbox.jsonl'), (row) => {
     if (!Object.prototype.hasOwnProperty.call(row, 'latencyMs')) return;
     if (typeof row.latencyMs === 'number' && Number.isFinite(row.latencyMs)) {
-      const k = String(row.result || 'unknown');
-      (inboxNums[k] = inboxNums[k] || []).push(row.latencyMs);
+      inboxRows.push({ kind: String(row.kind || 'unknown'), ref: String(row.ref || ''), latencyMs: row.latencyMs });
     } else {
       inboxNoReply++; // latencyMs: null（或非法值）计入无回复样本
     }
   });
 
-  // 3) runtime/notify-log.jsonl（新字段：phase='answer' + created_at / latency_ms）
-  const notifyNums = {};
+  // 3) runtime/notify-log.jsonl（phase='answer' + kind / ref / latency_ms）
+  const notifyRows = [];
   let notifyNoReply = 0;
   eachJsonl(path.join(dir, 'runtime', 'notify-log.jsonl'), (row) => {
     if (row.phase !== 'answer') return;
     if (typeof row.latency_ms === 'number' && Number.isFinite(row.latency_ms)) {
-      const k = String(row.kind || 'unknown');
-      (notifyNums[k] = notifyNums[k] || []).push(row.latency_ms);
+      notifyRows.push({ kind: String(row.kind || 'unknown'), ref: String(row.ref || ''), latencyMs: row.latency_ms });
     } else {
       notifyNoReply++;
     }
   });
+  const kindRows = notifyRows.length ? notifyRows : inboxRows;
+  const seenRef = new Set();
+  const kindNums = {};
+  for (const row of kindRows) {
+    const key = row.ref ? ('ref:' + row.ref) : ('k:' + row.kind + '|' + row.latencyMs);
+    if (seenRef.has(key)) continue;
+    seenRef.add(key);
+    (kindNums[row.kind] = kindNums[row.kind] || []).push(row.latencyMs);
+  }
 
   // 汇总
   const byDay = {};
   for (const d of Object.keys(dayNums).sort()) {
     byDay[d] = Object.assign({}, calcStats(dayNums[d]), {
+      windowConsumed: calcStats(dayWin[d] || [], 4),
       total: dayMeta[d].total,
       timeout: dayMeta[d].timeout
     });
@@ -202,6 +236,7 @@ function collect(opts) {
   for (const d of Object.keys(dayMeta).sort()) {
     if (!byDay[d]) {
       byDay[d] = Object.assign({}, calcStats([]), {
+        windowConsumed: calcStats([], 4),
         total: dayMeta[d].total,
         timeout: dayMeta[d].timeout
       });
@@ -209,21 +244,15 @@ function collect(opts) {
   }
 
   const byKind = {};
-  const kindKeys = new Set([].concat(Object.keys(inboxNums), Object.keys(notifyNums)));
-  for (const k of Array.from(kindKeys).sort()) {
-    const arr = [].concat(inboxNums[k] || [], notifyNums[k] || []);
-    byKind[k] = calcStats(arr);
+  for (const k of Object.keys(kindNums).sort()) {
+    byKind[k] = calcStats(kindNums[k]);
   }
 
-  const allNums = [].concat(
-    logNums,
-    ...Object.keys(inboxNums).map((k) => inboxNums[k]),
-    ...Object.keys(notifyNums).map((k) => notifyNums[k])
-  );
   const total = pairs.length;
   const timeoutRate = total > 0 ? Math.round((timeout / total) * 10000) / 10000 : 0;
 
-  const overall = Object.assign({}, calcStats(allNums), {
+  const overall = Object.assign({}, calcStats(logNums), {
+    windowConsumed: calcStats(winNums, 4),
     total,
     timeout,
     timeoutRate,
@@ -235,6 +264,8 @@ function collect(opts) {
     overall,
     byDay,
     byKind,
+    // ★ REQ-033 ③：timeout 单列（不入延迟分位）
+    timeouts: { total: timeout, rate: timeoutRate, byDay: timeoutByDay, byKind: timeoutByKind },
     timeoutRate
   };
 }
@@ -265,6 +296,11 @@ function renderText(rep) {
     L.push('  n=' + ov.n + ' min=' + fmtMs(ov.min) + ' p50=' + fmtMs(ov.p50)
       + ' p90=' + fmtMs(ov.p90) + ' max=' + fmtMs(ov.max) + ' avg=' + fmtMs(ov.avg));
   }
+  // ★ REQ-033 ③：窗口消耗率（答复延迟 ÷ 该卡有效窗口；分母缺失的历史样本不计入）
+  const wc = ov.windowConsumed || { n: 0 };
+  L.push('窗口消耗率: ' + (wc.n
+    ? ('n=' + wc.n + ' p50=' + fmtPct(wc.p50) + ' p90=' + fmtPct(wc.p90) + ' max=' + fmtPct(wc.max))
+    : 'n/a（历史样本缺 timeoutMs）'));
 
   const days = Object.keys(rep.byDay);
   L.push('');
@@ -273,18 +309,19 @@ function renderText(rep) {
     L.push('  (无数据)');
   } else {
     L.push('  ' + pad('date', 12) + pad('n', 5) + pad('min', 10) + pad('p50', 10)
-      + pad('p90', 10) + pad('max', 10) + pad('avg', 10) + pad('total', 7) + 'timeout');
+      + pad('p90', 10) + pad('max', 10) + pad('avg', 10) + pad('winP50', 10)
+      + pad('total', 7) + 'timeout');
     for (const d of days) {
       const x = rep.byDay[d];
       L.push('  ' + pad(d, 12) + pad(x.n, 5) + pad(fmtMs(x.min), 10) + pad(fmtMs(x.p50), 10)
         + pad(fmtMs(x.p90), 10) + pad(fmtMs(x.max), 10) + pad(fmtMs(x.avg), 10)
-        + pad(x.total, 7) + x.timeout);
+        + pad(fmtPct((x.windowConsumed || {}).p50), 10) + pad(x.total, 7) + x.timeout);
     }
   }
 
   const kinds = Object.keys(rep.byKind);
   L.push('');
-  L.push('按类型 (inbox.result / notify-log.kind):');
+  L.push('按类型 (kind；inbox/notify 按 ref 去重):');
   if (!kinds.length) {
     L.push('  (无数据)');
   } else {
@@ -296,7 +333,26 @@ function renderText(rep) {
         + pad(fmtMs(x.p90), 10) + pad(fmtMs(x.max), 10) + fmtMs(x.avg));
     }
   }
+
+  // ★ REQ-033 ③：timeout 单列（不入延迟分位）
+  const to = rep.timeouts || {};
+  L.push('');
+  L.push('超时单列: total=' + (to.total || 0)
+    + '  rate=' + ((to.rate || 0) * 100).toFixed(2) + '%');
+  const toDays = Object.keys(to.byDay || {}).sort();
+  const toKinds = Object.keys(to.byKind || {}).sort();
+  if (!toDays.length && !toKinds.length) {
+    L.push('  (无超时样本)');
+  } else {
+    if (toDays.length) L.push('  按日: ' + toDays.map((d) => d + '=' + to.byDay[d]).join(' · '));
+    if (toKinds.length) L.push('  按类型: ' + toKinds.map((k) => k + '=' + to.byKind[k]).join(' · '));
+  }
   return L.join('\n');
+}
+
+/** 比率 → 百分比文本（4 位小数 → 2 位百分比） */
+function fmtPct(v) {
+  return (v == null || !Number.isFinite(v)) ? '-' : (v * 100).toFixed(2) + '%';
 }
 
 function parseArgs(argv) {

@@ -21,6 +21,7 @@
   "httpKey": "",
   "requestTimeoutMs": 600000,
   "requestTimeoutMarginMs": 600000,
+  "requestTimeoutGateMarginMs": 900000,
   "hub": {
     "redirectUrl": "http://127.0.0.1:18766/",
     "probeTimeoutMs": 1500,
