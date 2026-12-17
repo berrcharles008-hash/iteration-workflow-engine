@@ -184,10 +184,37 @@ function describeFailure(err, portInfo) {
   }
 }
 
+/**
+ * 项目标识前缀：`[项目ID 项目名]`（缺省项省略；两者皆空返回空串）
+ * @param {string|number} id    项目 ID（如 docLink.projectId）
+ * @param {string} name         项目名（daemon.config.json → projectName）
+ * @returns {string}
+ */
+function formatProjectLabel(id, name) {
+  const i = String(id || '').trim();
+  const n = String(name || '').trim();
+  if (!i && !n) return '';
+  return '[' + [i, n].filter(Boolean).join(' ') + ']';
+}
+
+/**
+ * 读取 cfgDir 的 daemon.config.json 并返回项目标识前缀；读/解析失败返回空串
+ * @param {string} [cfgDir] 配置文件目录（默认 __dirname）
+ * @returns {string}
+ */
+function projectLabel(cfgDir) {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(cfgDir || __dirname, 'daemon.config.json'), 'utf8'));
+    return formatProjectLabel(cfg && cfg.docLink && cfg.docLink.projectId, cfg && cfg.projectName);
+  } catch (e) { return ''; }
+}
+
 module.exports = {
   resolvePortSync,
   verifyHealthOwner,
   describeFailure,
   PortOwnerError,
-  EXIT_PORT_OWNER
+  EXIT_PORT_OWNER,
+  formatProjectLabel,
+  projectLabel
 };

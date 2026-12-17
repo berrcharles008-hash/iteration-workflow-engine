@@ -82,7 +82,23 @@ function log(m) {
   } catch (e) { /* 不致命 */ }
 })();
 function logInbox(o) {
-  try { fs.appendFileSync(INBOX, JSON.stringify(Object.assign({ ts: new Date().toISOString() }, o)) + '\n'); } catch (e) {}
+  try {
+    const rec = Object.assign({ ts: new Date().toISOString() }, o);
+    if (rec.taskId != null && rec.latencyMs === undefined) {
+      const p = pending.get(Number(rec.taskId));
+      if (p && p.createdAt) {
+        const r = rec.result;
+        if (r === 'expired') {
+          rec.createdAt = new Date(p.createdAt).toISOString();
+          rec.latencyMs = null;
+        } else if (['confirmed', 'cancelled', 'defer-ide', 'text-reply', 'choice-reply'].indexOf(r) >= 0) {
+          rec.createdAt = new Date(p.createdAt).toISOString();
+          rec.latencyMs = Math.max(0, Date.now() - p.createdAt);
+        }
+      }
+    }
+    fs.appendFileSync(INBOX, JSON.stringify(rec) + '\n');
+  } catch (e) {}
 }
 
 // ── 参数 ──────────────────────────────────────────────────────
@@ -125,6 +141,7 @@ const TEST = !!args.test;
 const DEFAULT_CFG = {
   openId: '', dryRun: true,
   listenPort: 18765, httpKey: '', requestTimeoutMs: 600000,
+  projectName: '', requestTimeoutMarginMs: 0,
   // ★ FIX-20：推送策略（任务结束才推 · 决策必带 #N · 中间环节静默）
   notify: {
     mergeWindowMs: 90000,          // done/progress 合并窗口（同类多条攒成一条摘要）
@@ -343,11 +360,26 @@ function ledgerStatusOf(state) {
   if (state === 'failed') return 'failed';
   return 'unknown';
 }
+function projectTag() {
+  const d = (cfg && cfg.docLink) || {};
+  const id = d.projectId ? String(d.projectId) : '';
+  const name = String((cfg && cfg.projectName) || '').trim();
+  if (!id && !name) return '';
+  return '[' + [id, name].filter(Boolean).join(' ') + ']';
+}
+function withProjectTag(content) {
+  const tag = projectTag();
+  if (!tag) return content;
+  const text = String(content == null ? '' : content);
+  if (text.split(/\r?\n/).some((ln) => ln.indexOf(tag) >= 0)) return text;
+  return tag + ' ' + text;
+}
 /**
  * ★ T2-1：发送原语 —— **不接收 kind、不过静默门**，返回 {status, json}（供台账取 message_id）。
  *   静默门只在 send() 里判定；直接调用 = 已确认要发（合并刷出 / /notify 直发分支）。
  */
 async function sendEx(content) {
+  content = withProjectTag(content);
   if (!token) await getToken();
   const doPost = () => postJson('api.sgroup.qq.com', '/v2/users/' + OPENID + '/messages',
     { content, msg_type: 0 }, { Authorization: 'QQBot ' + token, 'X-UnionAppid': appId });
@@ -1700,7 +1732,8 @@ function renderRequestText(rec) {
   const label = KIND_LABEL[rec.kind] || rec.kind || '待办';
   const guardSec = Math.round((WATCH.handoffGuardMs || 120000) / 1000);
   const L = [];
-  L.push('🔔 #' + id + ' 待确认 · [' + label + ']');
+  const tag = projectTag();
+  L.push((tag ? tag + ' ' : '') + '🔔 #' + id + ' 待确认 · [' + label + ']');
   L.push(MSG_SEP);
   const ideKey = opts.length ? ideOptionKey(opts) : null;   // ★ 回IDE固定选项键（与 doChoice 同源）
   if (opts.length) {                                    // ① 选择题（FIX-31）
@@ -1854,7 +1887,11 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
   //   （实测 2026-09-29：#6 读到 09-27 的 timeout ⇒ waiter 秒退、真答复无人接收）。
   //   登记即清理同号残留，覆盖全部登记来源（ask.js / notify-enqueue / 门禁 / watcher）。
   clearStaleAnswer(id);
-  const t = timeoutMs || cfg.requestTimeoutMs || 600000;
+  const base = timeoutMs || cfg.requestTimeoutMs || 600000;
+  const margin = Number(cfg.requestTimeoutMarginMs) > 0 ? Number(cfg.requestTimeoutMarginMs) : 0;
+  const marginKind = ['ask', 'decision', 'gate', ''].indexOf(String(kind || '')) >= 0;
+  const marginApplies = margin > 0 && marginKind && base <= (Number(cfg.requestTimeoutMs) || 600000);
+  const t = marginApplies ? base + margin : base;
   // ★ FIX-35：登记「任务域水位」基线（仅 handoff 项需要；供确认时判断「该迭代是否被推进」）
   const iterId = (o.iterId !== undefined) ? o.iterId : (o.handoff ? readActiveIterationId() : '');
   const taskMarkAt = (o.taskMarkAt !== undefined) ? o.taskMarkAt : (o.handoff ? readTaskMark(iterId) : null);
@@ -1886,6 +1923,7 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
     recommend: o.recommend ? String(o.recommend).toUpperCase() : '',   // ★ FIX-31：推荐项
     nextHint: o.nextHint || '',                                // ★ FIX-30：接续入口（idle 类由 watcher 传入）
     timeoutMs: t,                                              // ★ FIX-30：供渲染「有效期」
+    requestedTimeoutMs: base,                                  // ★ 延迟治理：调用方/配置原始有效期（未加宽限）
     delaySec: Number(o.delaySec || 0),                         // ★ FIX-37：关机类倒计时（消息预告 + 执行回执用）
     wakeAtMs: Number(o.wakeAtMs || 0),                         // ★ FIX-38：待机类「计划唤醒」时刻（ms）
     // ★ 方式2d（2026-11-27 用户口径）：缺省**不再**自动回填当前阶段文档 ——
@@ -1897,6 +1935,7 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
     originPrompt: '',                                          // ★ FIX-31：接管时保留原题面（doFreeReply/doChoice 填充）
     replyLabel: '',                                            // ★ FIX-31：接管文件里的「你的回复」（取代硬编码）
     createdAt: Date.now(), status: 'pending', timer: null,
+    resendTimer: null, resent: false,
     // ★ REQ-029：投递可观测 —— ref 是台账/答案对账的唯一定位键；delivery 由发送旁路写入，
     //   供 /pending 同步读取（JS 无法同步查询 Promise 状态，所以必须落成字段）。
     ref: newRef(), delivery: null };
@@ -1946,6 +1985,24 @@ function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
   // ★ FIX-29：待确认消息统一加 🔔 前缀；★ FIX-30/31：统一结构化渲染
   //   （来源标记 + 问题句 + 选项→后果对照 + 前置条件/有效期；取代原二元文案内联拼接）
   const text = renderRequestText(rec);
+  if (rec.kind !== 'idle' && t > 0) {
+    rec.resendTimer = setTimeout(() => {
+      if (rec.status !== 'pending' || rec.resent) return;
+      if (pending.get(id) !== rec) return;
+      rec.resent = true;
+      rec.resendTimer = null;
+      const tag = projectTag();
+      let inner = String(text);
+      if (tag && inner.indexOf(tag) === 0) inner = inner.slice(tag.length).replace(/^\s+/, '');
+      const remind = (tag ? tag + ' ' : '') + '⏰ [补发] 同一确认 #' + id + ' 仍待回复（有效期不变）\n' + inner;
+      rec.resendPromise = sendEx(remind).then((r) => {
+        const d2 = judgeDelivery(r);
+        log('[ASK RESEND #' + id + '] HTTP ' + (r && r.status) + ' judgment=' + d2.state
+          + ' errcode=' + (d2.errcode == null ? '-' : d2.errcode) + ' id=' + (d2.messageId || '-'));
+      }).catch((e) => log('[ASK RESEND ERR #' + id + '] ' + e.message));
+    }, Math.floor(t * 2 / 3));
+    if (rec.resendTimer.unref) rec.resendTimer.unref();
+  }
   // ★ REQ-029：ask 路径接上「判定 + 落台账」两条断点（此前 send() 丢弃 json ⇒ 日志只有裸 200）。
   //   结果写入 rec.delivery 供 /pending 同步读；Promise 挂 rec.sendPromise 便于测试/排障。
   rec.sendPromise = sendEx(text)
@@ -2080,10 +2137,17 @@ function answerMeta(answer, p) {
 // ★ A：等待式确认 —— 把回答落盘（confirm / cancel / defer-ide / timeout …），供 agent 的 wait-answer.ps1 轮询读取
 function writeAnswer(p, answer, text, choice) {
   try {
+    if (p.resendTimer) { clearTimeout(p.resendTimer); p.resendTimer = null; }
     const dir = answerDirAbs();
     fs.mkdirSync(dir, { recursive: true });
+    const settleAt = Date.now();
+    const latencyMs = (answer === 'timeout' || answer === 'superseded') ? null
+      : (p.createdAt ? Math.max(0, settleAt - p.createdAt) : null);
     const rec = { id: p.id, answer: answer, ts: new Date().toISOString(), prompt: p.prompt || '', kind: p.kind || '',
-      session: p.session || '' };                            // ★ session-hub v2：答复落盘带 session（hub 会话详情按此关联问答）
+      session: p.session || '',
+      createdAt: p.createdAt ? new Date(p.createdAt).toISOString() : null,
+      answeredAt: new Date(settleAt).toISOString(),
+      latencyMs: latencyMs };                               // ★ session-hub v2：答复落盘带 session（hub 会话详情按此关联问答）
     Object.assign(rec, answerMeta(answer, p));               // ★ TOOL-ANSWERKIND：answerKind / allowed / hint（+visibleKey/Label）
     // ★ FIX-17d：自由文本答复（answer='text'）时携带原文，供 wait-answer.ps1 / poll-answer.js 消费
     if (text != null) rec.text = String(text);
@@ -2092,6 +2156,19 @@ function writeAnswer(p, answer, text, choice) {
     if (p.options && p.options.length) rec.options = p.options;
     fs.writeFileSync(path.join(dir, p.id + '.json'), JSON.stringify(rec), 'utf8');
     log('[ANSWER #' + p.id + '] ' + answer);
+    if (!p._answerLedgerLogged && p.ref) {
+      p._answerLedgerLogged = true;
+      try {
+        const dv = p.delivery || null;
+        ledger.append({ kind: p.kind || '', session: p.session || '', what: firstLine(p.prompt || ''),
+          via: 'service', status: dv ? ledgerStatusOf(dv.state) : 'unknown',
+          errcode: dv && dv.errcode != null ? dv.errcode : null,
+          message_id: dv && dv.messageId ? dv.messageId : null,
+          ref: p.ref || null, phase: 'answer',
+          created_at: p.createdAt ? new Date(p.createdAt).toISOString() : null,
+          latency_ms: latencyMs });
+      } catch (e) { log('[LEDGER ERR] ' + (e && e.message ? e.message : e)); }
+    }
     // ★ FIX-45（2026-10-11）：答案回传直连 —— 有活跃 headless job 时把答复注入该 job。
     //   背景：ask.js 只登记不等待；wait-answer.ps1 分片轮询在 job 侧常失败（PS 环境/工具超时）
     //   ⇒ 答复写文件后无人读取、job 停在等输入（2026-10-11 实证：用户 QQ 已回 A#3/A#4，

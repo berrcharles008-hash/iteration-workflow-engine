@@ -17,8 +17,10 @@
   "openId": "",
   "dryRun": false,
   "listenPort": 18765,
+  "projectName": "",
   "httpKey": "",
   "requestTimeoutMs": 600000,
+  "requestTimeoutMarginMs": 600000,
   "hub": {
     "redirectUrl": "http://127.0.0.1:18766/",
     "probeTimeoutMs": 1500,

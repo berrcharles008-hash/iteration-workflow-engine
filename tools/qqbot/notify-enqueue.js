@@ -38,17 +38,6 @@ const timeoutMs = (payload && payload.timeoutMs) || 600000;
 //   而「无配置」的场景（引擎仓库副本）实测也没有 creds ⇒ 直发本就不可用；
 //   0003/0010 有 creds 时配置必然存在 ⇒ 不会进 catch。
 const portGuard = require('./qqbot-port.js');
-let svcPort;
-try { svcPort = portGuard.resolvePortSync({ cfgDir: __dirname }).port; }
-catch (e) {
-  if (e instanceof portGuard.PortOwnerError) {
-    console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
-    console.error('      本次未投递任何通知。');
-    if (e.hint) console.error('      → ' + e.hint);
-    process.exit(portGuard.EXIT_PORT_OWNER);
-  }
-  throw e;
-}
 
 function fallback(reason) {
   console.log('[FALLBACK] ' + reason + ' -> direct send');
@@ -60,17 +49,46 @@ function fallback(reason) {
   process.exit(0);
 }
 
-const body = JSON.stringify({ prompt, command, kind, timeoutMs });
-const req = http.request({
-  host: '127.0.0.1', port: svcPort, path: '/request', method: 'POST',
-  headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }
-}, (res) => {
-  let d = ''; res.on('data', (c) => d += c);
-  res.on('end', () => {
-    if (res.statusCode === 200) { console.log('[QUEUED] HTTP ' + res.statusCode + ' ' + d.slice(0, 200)); process.exit(0); }
-    fallback('HTTP ' + res.statusCode);
+async function main() {
+  let portInfo;
+  try {
+    portInfo = portGuard.resolvePortSync({ cfgDir: __dirname });
+    if (portInfo.source === 'config' && portInfo.projectId) {
+      const v = await portGuard.verifyHealthOwner(portInfo.port, portInfo.projectId);
+      if (!v.ok) {
+        console.error('[ERR] 端口归属校验失败（' + v.reason + '）：' + portGuard.describeFailure({ reason: v.reason, remote: v.remote || '' }, portInfo));
+        console.error('      本次未投递任何通知。');
+        process.exit(portGuard.EXIT_PORT_OWNER);
+      }
+    }
+  } catch (e) {
+    if (e instanceof portGuard.PortOwnerError) {
+      console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
+      console.error('      本次未投递任何通知。');
+      if (e.hint) console.error('      → ' + e.hint);
+      process.exit(portGuard.EXIT_PORT_OWNER);
+    }
+    throw e;
+  }
+  const svcPort = portInfo.port;
+
+  const body = JSON.stringify({ prompt, command, kind, timeoutMs });
+  const req = http.request({
+    host: '127.0.0.1', port: svcPort, path: '/request', method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }
+  }, (res) => {
+    let d = ''; res.on('data', (c) => d += c);
+    res.on('end', () => {
+      if (res.statusCode === 200) { console.log('[QUEUED] HTTP ' + res.statusCode + ' ' + d.slice(0, 200)); process.exit(0); }
+      fallback('HTTP ' + res.statusCode);
+    });
   });
+  req.setTimeout(4000, () => req.destroy(new Error('timeout')));   // 服务端偶发同步扫描会短暂阻塞，留足余量
+  req.on('error', (e) => fallback(e.message));
+  req.write(body); req.end();
+}
+
+main().catch((e) => {
+  console.error('[ERR] ' + ((e && e.message) || e));
+  process.exit(1);
 });
-req.setTimeout(4000, () => req.destroy(new Error('timeout')));   // 服务端偶发同步扫描会短暂阻塞，留足余量
-req.on('error', (e) => fallback(e.message));
-req.write(body); req.end();

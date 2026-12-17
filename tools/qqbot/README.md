@@ -1898,3 +1898,37 @@ node tools/qqbot/ask.js --probe --json     # 机读
 - **不承诺送达**：若根因是平台频控/风控，本模块只能做到「失败可见 + 不静默」，不承诺消息一定到达。
 - **`/notify` 的 200+code 现在按失败回 502**：会让 `notify.qqbot.js` 回退直发，存在重复消息可能；日志会打 `[NOTIFY DEGRADED]` 便于识别。
 - **限频阈值未定**：`push.minGapMs` 未实现 —— 阈值须由台账里的 `errcode` 标定，不能凭间隔猜（同日 104s 失败、4h 后成功，任何秒数都不自洽）。
+
+## ★ 迭代 2026-12-15-002：QQ 延迟治理与校验收紧
+
+### 新增配置键（`daemon.config.json`）
+
+| 键 | 默认 | 说明 |
+|:--|:--|:--|
+| `projectName` | `""`（代码默认） | 项目名（如 0003=`专病中心` / 0010=`静配中心`），用于出站消息的项目标识前缀；实例见对应 `daemon.config.json` |
+| `requestTimeoutMarginMs` | `0`（代码默认，**推荐值 600000**） | 有效期固定余量：**仅** `kind ∈ {ask, decision, gate}` 或空 `kind`，且请求有效期（`base`）≤ 默认 `requestTimeoutMs`（600000）时生效，实际有效期 = `base + margin`；`shutdown`/`sleep`/`idle` 等窗口不变 |
+
+### `latency-report.js`（回复时延分布统计，只读）
+
+```powershell
+node tools/qqbot/latency-report.js                        # 人类可读表
+node tools/qqbot/latency-report.js --days 7               # 最近 7 天（按 ASK 日期）
+node tools/qqbot/latency-report.js --since 2026-12-01 --until 2026-12-15 --json
+node tools/qqbot/latency-report.js --dir <tools/qqbot目录> # 指定数据目录（默认脚本所在目录）
+```
+
+- 数据源：`service.log`（回算 `[ASK #N]`↔`[ANSWER #N]` 配对，按栈处理重启后 id 复用）、`inbox.jsonl`（`result` + `latencyMs`）、`runtime/notify-log.jsonl`（`phase:"answer"` + `kind` + `latency_ms`）；文件缺失按空处理不报错。
+- 口径：**只统计真实回复**（非 null 延迟数组算 `n/min/p50/p90/max/avg`）；`timeout`（以及 `latencyMs:null`/`latency_ms:null`）记 `null` 不入分布，**超时率单列**（`timeoutRate = timeout / total`）。
+- 输出字段：`overall`（含 `total/timeout/timeoutRate/noReply`）、`byDay`（来自 `service.log` 的 ASK 日期）、`byKind`（来自 `inbox.jsonl` 的 `result` 与 `notify-log.jsonl` 的 `kind`）、`timeoutRate`；`--json` 输出同结构 JSON。
+
+### 延迟可观测新字段
+
+- `inbox.jsonl`：带 `taskId` 的答复/结案行增 `createdAt`（ISO）、`latencyMs`（ms 或 `null`；`result === 'expired'` 记 `null`）。
+- `runtime/notify-log.jsonl`：末尾增 `created_at`（ISO）、`latency_ms`（ms 或 `null`）；`writeAnswer` 对每个结案项追加一行 `phase:"answer"`（带原 `ref`/`kind`/`what`、`created_at`、`latency_ms`）；`resolveLedger` 归并投递状态时跳过 `phase === 'answer'` 行（不影响既有三态/台账统计）。
+
+### 其他行为变更
+
+- **组 B 已异步化层 2（`rc=5`）**：`ask.js` 与 `notify-enqueue.js` 已包 async 并 `await verifyHealthOwner()`（层 2 `/health` 比对 `project.id`）。端口归属校验失败（服务属于其他项目 / 无服务 / 响应异常）⇒ 在任何 `/request` 之前 **exit 5**（`EXIT_PORT_OWNER`），不登记编号、不投递通知；`notify-enqueue.js` 此分支**不调用** `fallback()`（`fallback()` 仅留给既有 HTTP 失败分支）。层 2 现由「组 A + 组 B」全部覆盖。
+- **补发（2/3 处单次）**：`registerRequest` 在有效期剩 1/3 时补发 1 次同一 `#N` 提醒（不新增登记、不重置 `createdAt` 与有效期 timer）；`writeAnswer` 入口清掉 `resendTimer`。
+- **项目标识前缀**：出站 QQ 消息统一带 `[项目ID 项目名]` 前缀（`formatProjectLabel` / `projectLabel` 见 `qqbot-port.js`；缺省项省略，防重复前缀）；`notify.qqbot.js` 直发路径同样补前缀。
+- `qqbot-service.js` 的 `DEFAULT_CFG` 增 `projectName: ''`、`requestTimeoutMarginMs: 0`。

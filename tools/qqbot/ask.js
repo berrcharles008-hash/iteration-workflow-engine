@@ -251,51 +251,65 @@ const a = parseArgs();
 //   默认 dry：只验 token/WS，不发消息、不占主动消息配额；真发必须显式 `--send`（用户 D-4 裁决）。
 //   退出码只用 0（得出过结论）/ 1（服务不可达或参数错）—— 不复用 2/3/4（等待语义已占满）。
 if (a.probe) {
-  // ★ REQ-031：端口归属校验（层1，同步 —— 本分支是同步顶层代码，不得引入 await）
-  let pp;
-  try { pp = portGuard.resolvePortSync({ explicitPort: a.port, cfgDir: DIR }).port; }
-  catch (e) {
-    if (e instanceof portGuard.PortOwnerError) {
-      console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
-      console.error('      本次未登记任何编号。');
-      if (e.hint) console.error('      → ' + e.hint);
-      process.exit(portGuard.EXIT_PORT_OWNER);
+  (async () => {
+    // ★ REQ-031：端口归属校验（层1 同步 + 层2 异步）
+    let portInfo;
+    try { portInfo = portGuard.resolvePortSync({ explicitPort: a.port, cfgDir: DIR }); }
+    catch (e) {
+      if (e instanceof portGuard.PortOwnerError) {
+        console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
+        console.error('      本次未登记任何编号。');
+        if (e.hint) console.error('      → ' + e.hint);
+        process.exit(portGuard.EXIT_PORT_OWNER);
+      }
+      throw e;
     }
-    throw e;
-  }
-  const pbody = JSON.stringify({ send: !!a.send });
-  const prq = http.request({
-    host: '127.0.0.1', port: pp, path: '/probe', method: 'POST',
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(pbody) }
-  }, (res) => {
-    let d = ''; res.on('data', (c) => d += c);
-    res.on('end', () => {
-      let j = null; try { j = JSON.parse(d); } catch (e) {}
-      if (res.statusCode !== 200 || !j) {
-        console.error('[ERR] 探针失败 HTTP ' + res.statusCode + ' ' + String(d).slice(0, 200));
-        process.exit(1);
+    if (portInfo.source === 'config' && portInfo.projectId) {
+      const v = await portGuard.verifyHealthOwner(portInfo.port, portInfo.projectId);
+      if (!v.ok) {
+        console.error('[ERR] 端口归属校验失败（' + v.reason + '）：' + portGuard.describeFailure({ reason: v.reason, remote: v.remote || '' }, portInfo));
+        console.error('      本次未登记任何编号。');
+        process.exit(portGuard.EXIT_PORT_OWNER);
       }
-      if (a.json) { console.log(JSON.stringify(j)); process.exit(0); }
-      console.log('通道自检：' + j.verdict + (j.dry ? '（dry：未发送任何消息）' : '（已真发 1 条探针）'));
-      console.log('  token: ' + (j.token ? j.token.state : '?')
-        + (j.token && j.token.ageSec >= 0 ? '（' + j.token.ageSec + 's）' : ''));
-      console.log('  ws   : ' + (j.ws || '?'));
-      if (j.delivery) {
-        console.log('  delivery: ' + j.delivery.state
-          + (j.delivery.errcode ? ' errcode=' + j.delivery.errcode : '')
-          + (j.delivery.messageId ? ' id=' + j.delivery.messageId : ''));
-      }
-      if (j.verdict === 'broken') console.error('[WARN] 通道不可用 —— 确认卡大概率发不出去，别在此状态下发 ask');
-      else if (j.verdict === 'degraded') console.error('[WARN] 通道降级（能发但状态可疑），建议先看 service.log');
-      process.exit(0);
+    }
+    const pp = portInfo.port;
+    const pbody = JSON.stringify({ send: !!a.send });
+    const prq = http.request({
+      host: '127.0.0.1', port: pp, path: '/probe', method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(pbody) }
+    }, (res) => {
+      let d = ''; res.on('data', (c) => d += c);
+      res.on('end', () => {
+        let j = null; try { j = JSON.parse(d); } catch (e) {}
+        if (res.statusCode !== 200 || !j) {
+          console.error('[ERR] 探针失败 HTTP ' + res.statusCode + ' ' + String(d).slice(0, 200));
+          process.exit(1);
+        }
+        if (a.json) { console.log(JSON.stringify(j)); process.exit(0); }
+        console.log('通道自检：' + j.verdict + (j.dry ? '（dry：未发送任何消息）' : '（已真发 1 条探针）'));
+        console.log('  token: ' + (j.token ? j.token.state : '?')
+          + (j.token && j.token.ageSec >= 0 ? '（' + j.token.ageSec + 's）' : ''));
+        console.log('  ws   : ' + (j.ws || '?'));
+        if (j.delivery) {
+          console.log('  delivery: ' + j.delivery.state
+            + (j.delivery.errcode ? ' errcode=' + j.delivery.errcode : '')
+            + (j.delivery.messageId ? ' id=' + j.delivery.messageId : ''));
+        }
+        if (j.verdict === 'broken') console.error('[WARN] 通道不可用 —— 确认卡大概率发不出去，别在此状态下发 ask');
+        else if (j.verdict === 'degraded') console.error('[WARN] 通道降级（能发但状态可疑），建议先看 service.log');
+        process.exit(0);
+      });
     });
-  });
-  prq.setTimeout(8000, () => prq.destroy(new Error('timeout')));
-  prq.on('error', (e) => {
-    console.error('[ERR] 服务不可用：' + e.message + '（先运行 tools/qqbot/start-service.ps1）');
+    prq.setTimeout(8000, () => prq.destroy(new Error('timeout')));
+    prq.on('error', (e) => {
+      console.error('[ERR] 服务不可用：' + e.message + '（先运行 tools/qqbot/start-service.ps1）');
+      process.exit(1);
+    });
+    prq.write(pbody); prq.end();
+  })().catch((e) => {
+    console.error('[ERR] ' + ((e && e.message) || e));
     process.exit(1);
   });
-  prq.write(pbody); prq.end();
   return;   // ★ 探针模式不登记任何编号、不进入等待
 }
 if (!a.prompt) {
@@ -331,111 +345,125 @@ if (RECOMMEND && !OPTIONS.some((o) => o.key === RECOMMEND)) {
   process.exit(1);
 }
 
-// ★ REQ-031：端口归属校验（层1，同步 —— 本文件顶层非 async，不得引入 await）
-let port;
-try { port = portGuard.resolvePortSync({ explicitPort: a.port, cfgDir: DIR }).port; }
-catch (e) {
-  if (e instanceof portGuard.PortOwnerError) {
-    console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
-    console.error('      本次未登记任何编号。');
-    if (e.hint) console.error('      → ' + e.hint);
-    process.exit(portGuard.EXIT_PORT_OWNER);
-  }
-  throw e;
-}
-
-const body = JSON.stringify({
-  prompt: a.prompt,
-  kind: a.kind || (OPTIONS.length ? 'decision' : 'ask'),   // ★ FIX-31：带选项默认 kind=decision（渲染「需你拍板」）
-  timeoutMs: (a.timeoutSec > 0 ? a.timeoutSec : 1800) * 1000,
-  handoff: !!a.handoff,
-  handoffPrompt: a.handoffPrompt || '',
-  options: OPTIONS,                                        // ★ FIX-31
-  recommend: RECOMMEND,                                    // ★ FIX-31
-  // ★ FIX-44（2026-12-15）：显式 session 优先，缺省回落到**本进程自己**的会话 id。
-  //   病根（§14）：此处原为 `a.session || ''`，未传 --session 时一律空 ⇒ 服务端只能拿
-  //   `WATCH.lastConv`（最近活跃会话）兜底 ⇒ p.session 指向的可能不是登记方：
-  //   ① B 会话的静置邀请被 A 的 ask 无故压掉；② A 自己的 ask 不产生抑制 ⇒ 等待期仍收到
-  //   静置邀请 ⇒ 用户误确认 ⇒ headless 与原会话双写撞车（RESUME-1·D 同类）。
-  //   convId() 读 CODEBUDDY_SESSION_ID/CLAUDE_SESSION_ID（与台账 conv 同源，实测 27/27 准确）。
-  session: a.session || convId() || '',
-  basis: a.basis || '',                                    // ★ 方式2d：内联拍板依据文本（服务端截 1200 字 + 渲染到消息尾部）
-  docPath: a.docPath || '',                                // ★ 方式2d：拍板依据文档链接（服务端校验 + 渲染到 QQ 消息尾部）
-});
-
-const req = http.request({
-  host: '127.0.0.1', port, path: '/request', method: 'POST',
-  headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }
-}, (res) => {
-  let d = ''; res.on('data', (c) => d += c);
-  res.on('end', () => {
-    if (res.statusCode !== 200) { console.error('[ERR] HTTP ' + res.statusCode + ' ' + String(d).slice(0, 200)); process.exit(1); }
-    let j = null; try { j = JSON.parse(d); } catch (e) {}
-    if (!j || j.id == null) { console.error('[ERR] 响应异常：' + String(d).slice(0, 200)); process.exit(1); }
-    // ★ FIX-40：登记时刻（供 wait-answer.ps1 -SinceIso 判定「答复是否早于本次登记」）
-    const regTs = new Date().toISOString();
-    clearStaleAnswer(j.id);
-    // ★ TOOL-QQWAIT-2：登记即入台账 —— Stop 侧据此判「本会话登记了 ask 但无人消费」。
-    //   台账由**登记方自己写**（不是 hook 解析命令行）：hook 在 PreToolUse 拿不到 #id，
-    //   且文本匹配会把 Get-Content/Select-String 之类全记成登记。
-    // ★ 2026-12-15：register 追加 convSource（env/empty）——纯诊断字段，供审计身份来源。
-    //   归属判定只认台账 conv + PostToolUse bind（见 team-wait-guard.mjs）；本字段不改任何判定。
-    const regConv = convId();
-    ledgerAppend({ id: j.id, conv: regConv, event: 'register', kind: (a.kind || (OPTIONS.length ? 'decision' : 'ask')), handoff: !!a.handoff, waitSec: WAIT_SEC, convSource: regConv ? 'env' : 'empty' });
-    // ★ 登记 + 等待在同一进程内完成 —— waiting-protocol §2「登记 ≠ 等待」铁律的机制保证。
-    //   `--no-wait` 已在文件头硬拒 ⇒ 本分支是**唯一**路径（代码里不再存在"只登记"的分支）。
-    if (!a.json) {
-      console.log('已登记 "#' + j.id + '" 并推送 QQ；进入同进程等待（' + WAIT_SEC + 's/片，片满可重入续等）');
-      console.log('#id=' + j.id);
-      console.log('#ts=' + regTs);
-      console.log(OPTIONS.length
-        ? '选择题：回 ' + OPTIONS.map((o) => o.key).join('/') + ' 或带编号如 ' + OPTIONS[0].key + '#' + j.id
-        : '回复「确认#' + j.id + '」或「取消#' + j.id + '」');
+// ★ REQ-031：端口归属校验（层1 同步 + 层2 异步）—— 包进 async IIFE 以支持 await
+(async () => {
+  let portInfo;
+  try { portInfo = portGuard.resolvePortSync({ explicitPort: a.port, cfgDir: DIR }); }
+  catch (e) {
+    if (e instanceof portGuard.PortOwnerError) {
+      console.error('[ERR] 端口归属校验失败（' + e.reason + '）：' + portGuard.describeFailure(e));
+      console.error('      本次未登记任何编号。');
+      if (e.hint) console.error('      → ' + e.hint);
+      process.exit(portGuard.EXIT_PORT_OWNER);
     }
-    const startWait = () => waitAnswer(j.id, regTs, WAIT_SEC).then((r) => {
-      if (r.ok) {
-        // ★ TOOL-QQWAIT-2：答到即"有消费者"（本进程读到了）⇒ 落台账 + 审计标记。
-        //   ★ 边界（勿据此放宽判断）：`.done` 只证明「有进程读过这份答复」，
-        //     **不证明**「会话能被唤醒」—— 后台化的 ask.js 同样会写 .done 但模型看不到答案。
-        const allowed = isAuthorized(r.j);
-        ledgerAppend({ id: j.id, conv: convId(), event: 'consumed', answer: String(r.j.answer || ''), answerKind: String(r.j.answerKind || ''), allowed: allowed });
-        writeDone(j.id, { answer: String(r.j.answer || ''), allowed: allowed });
-        if (!allowed) {
-          // ★ TOOL-ANSWERKIND：有答复 ≠ 有授权（defer-ide / cancel / timeout 一律不得推进）
-          if (!a.json) console.log('⚠ 收到答复但**不构成授权**（' + (r.j.answerKind || r.j.answer) + '）：' + (r.j.hint || '禁止按本项推进'));
+    throw e;
+  }
+  if (portInfo.source === 'config' && portInfo.projectId) {
+    const v = await portGuard.verifyHealthOwner(portInfo.port, portInfo.projectId);
+    if (!v.ok) {
+      console.error('[ERR] 端口归属校验失败（' + v.reason + '）：' + portGuard.describeFailure({ reason: v.reason, remote: v.remote || '' }, portInfo));
+      console.error('      本次未登记任何编号。');
+      process.exit(portGuard.EXIT_PORT_OWNER);
+    }
+  }
+  const port = portInfo.port;
+
+  const body = JSON.stringify({
+    prompt: a.prompt,
+    kind: a.kind || (OPTIONS.length ? 'decision' : 'ask'),   // ★ FIX-31：带选项默认 kind=decision（渲染「需你拍板」）
+    timeoutMs: (a.timeoutSec > 0 ? a.timeoutSec : 1800) * 1000,
+    handoff: !!a.handoff,
+    handoffPrompt: a.handoffPrompt || '',
+    options: OPTIONS,                                        // ★ FIX-31
+    recommend: RECOMMEND,                                    // ★ FIX-31
+    // ★ FIX-44（2026-12-15）：显式 session 优先，缺省回落到**本进程自己**的会话 id。
+    //   病根（§14）：此处原为 `a.session || ''`，未传 --session 时一律空 ⇒ 服务端只能拿
+    //   `WATCH.lastConv`（最近活跃会话）兜底 ⇒ p.session 指向的可能不是登记方：
+    //   ① B 会话的静置邀请被 A 的 ask 无故压掉；② A 自己的 ask 不产生抑制 ⇒ 等待期仍收到
+    //   静置邀请 ⇒ 用户误确认 ⇒ headless 与原会话双写撞车（RESUME-1·D 同类）。
+    //   convId() 读 CODEBUDDY_SESSION_ID/CLAUDE_SESSION_ID（与台账 conv 同源，实测 27/27 准确）。
+    session: a.session || convId() || '',
+    basis: a.basis || '',                                    // ★ 方式2d：内联拍板依据文本（服务端截 1200 字 + 渲染到消息尾部）
+    docPath: a.docPath || '',                                // ★ 方式2d：拍板依据文档链接（服务端校验 + 渲染到 QQ 消息尾部）
+  });
+
+  const req = http.request({
+    host: '127.0.0.1', port, path: '/request', method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }
+  }, (res) => {
+    let d = ''; res.on('data', (c) => d += c);
+    res.on('end', () => {
+      if (res.statusCode !== 200) { console.error('[ERR] HTTP ' + res.statusCode + ' ' + String(d).slice(0, 200)); process.exit(1); }
+      let j = null; try { j = JSON.parse(d); } catch (e) {}
+      if (!j || j.id == null) { console.error('[ERR] 响应异常：' + String(d).slice(0, 200)); process.exit(1); }
+      // ★ FIX-40：登记时刻（供 wait-answer.ps1 -SinceIso 判定「答复是否早于本次登记」）
+      const regTs = new Date().toISOString();
+      clearStaleAnswer(j.id);
+      // ★ TOOL-QQWAIT-2：登记即入台账 —— Stop 侧据此判「本会话登记了 ask 但无人消费」。
+      //   台账由**登记方自己写**（不是 hook 解析命令行）：hook 在 PreToolUse 拿不到 #id，
+      //   且文本匹配会把 Get-Content/Select-String 之类全记成登记。
+      // ★ 2026-12-15：register 追加 convSource（env/empty）——纯诊断字段，供审计身份来源。
+      //   归属判定只认台账 conv + PostToolUse bind（见 team-wait-guard.mjs）；本字段不改任何判定。
+      const regConv = convId();
+      ledgerAppend({ id: j.id, conv: regConv, event: 'register', kind: (a.kind || (OPTIONS.length ? 'decision' : 'ask')), handoff: !!a.handoff, waitSec: WAIT_SEC, convSource: regConv ? 'env' : 'empty' });
+      // ★ 登记 + 等待在同一进程内完成 —— waiting-protocol §2「登记 ≠ 等待」铁律的机制保证。
+      //   `--no-wait` 已在文件头硬拒 ⇒ 本分支是**唯一**路径（代码里不再存在"只登记"的分支）。
+      if (!a.json) {
+        console.log('已登记 "#' + j.id + '" 并推送 QQ；进入同进程等待（' + WAIT_SEC + 's/片，片满可重入续等）');
+        console.log('#id=' + j.id);
+        console.log('#ts=' + regTs);
+        console.log(OPTIONS.length
+          ? '选择题：回 ' + OPTIONS.map((o) => o.key).join('/') + ' 或带编号如 ' + OPTIONS[0].key + '#' + j.id
+          : '回复「确认#' + j.id + '」或「取消#' + j.id + '」');
+      }
+      const startWait = () => waitAnswer(j.id, regTs, WAIT_SEC).then((r) => {
+        if (r.ok) {
+          // ★ TOOL-QQWAIT-2：答到即"有消费者"（本进程读到了）⇒ 落台账 + 审计标记。
+          //   ★ 边界（勿据此放宽判断）：`.done` 只证明「有进程读过这份答复」，
+          //     **不证明**「会话能被唤醒」—— 后台化的 ask.js 同样会写 .done 但模型看不到答案。
+          const allowed = isAuthorized(r.j);
+          ledgerAppend({ id: j.id, conv: convId(), event: 'consumed', answer: String(r.j.answer || ''), answerKind: String(r.j.answerKind || ''), allowed: allowed });
+          writeDone(j.id, { answer: String(r.j.answer || ''), allowed: allowed });
+          if (!allowed) {
+            // ★ TOOL-ANSWERKIND：有答复 ≠ 有授权（defer-ide / cancel / timeout 一律不得推进）
+            if (!a.json) console.log('⚠ 收到答复但**不构成授权**（' + (r.j.answerKind || r.j.answer) + '）：' + (r.j.hint || '禁止按本项推进'));
+            console.log(JSON.stringify(r.j));
+            process.exit(4);
+          }
+          if (!a.json) console.log('已收到答复 #' + j.id + '：');
           console.log(JSON.stringify(r.j));
-          process.exit(4);
+          process.exit(0);
         }
-        if (!a.json) console.log('已收到答复 #' + j.id + '：');
-        console.log(JSON.stringify(r.j));
-        process.exit(0);
-      }
-      // ★ TOOL-QQWAIT-2：片满记账 —— 按 waiting-protocol §3「≤6 片」累积；
-      //   用尽即记 giveup，Stop 侧据此**放行**（否则「按协议停止等待」会被判成违规 = 正常流程误拦）。
-      const slice = sliceCount(j.id) + 1;
-      ledgerAppend({ id: j.id, conv: convId(), event: 'wait-end', reason: 'timeout', slice: slice });
-      if (slice >= 6) ledgerAppend({ id: j.id, conv: convId(), event: 'giveup', reason: 'slices-exhausted', slice: slice });
-      if (!a.json) console.log('本片等待已用尽（' + WAIT_SEC + 's，第 ' + slice + '/6 片）。可重入续等：再跑一次同命令即可（服务端待确认项仍在）。');
-      console.log(JSON.stringify({ id: j.id, answer: 'wait-timeout' }));
-      process.exit(2);
-    });
-    // ★ REQ-029：投递回执确认 —— 发送是**旁路 Promise**（服务端 registerRequest 先返回 id 再发），
-    //   登记返回时 delivery 几乎必为 null ⇒ 必须延时轮询 1~2 次，不能立即查一次就下结论。
-    //   ★ 无论查没查到都进 startWait（不得因告警逻辑影响等待主链）；查询失败/超时一律静默跳过。
-    probeDelivery(port, j.id, (dv) => {
-      if (dv && dv.state === 'failed') {
-        console.error('[WARN] 确认卡投递失败 #' + j.id + ' errcode=' + (dv.errcode == null ? '-' : dv.errcode)
-          + ' —— 你很可能收不到这张卡；别盲等，回 IDE 处理（详见 service.log / notify-log.jsonl）');
-      } else if (dv && dv.state === 'unverified' && !a.json) {
-        console.error('[WARN] #' + j.id + ' 已发出但平台未回 message_id（' + (dv.errcode || '?') + '）—— 送达无法确认');
-      }
-      startWait();
+        // ★ TOOL-QQWAIT-2：片满记账 —— 按 waiting-protocol §3「≤6 片」累积；
+        //   用尽即记 giveup，Stop 侧据此**放行**（否则「按协议停止等待」会被判成违规 = 正常流程误拦）。
+        const slice = sliceCount(j.id) + 1;
+        ledgerAppend({ id: j.id, conv: convId(), event: 'wait-end', reason: 'timeout', slice: slice });
+        if (slice >= 6) ledgerAppend({ id: j.id, conv: convId(), event: 'giveup', reason: 'slices-exhausted', slice: slice });
+        if (!a.json) console.log('本片等待已用尽（' + WAIT_SEC + 's，第 ' + slice + '/6 片）。可重入续等：再跑一次同命令即可（服务端待确认项仍在）。');
+        console.log(JSON.stringify({ id: j.id, answer: 'wait-timeout' }));
+        process.exit(2);
+      });
+      // ★ REQ-029：投递回执确认 —— 发送是**旁路 Promise**（服务端 registerRequest 先返回 id 再发），
+      //   登记返回时 delivery 几乎必为 null ⇒ 必须延时轮询 1~2 次，不能立即查一次就下结论。
+      //   ★ 无论查没查到都进 startWait（不得因告警逻辑影响等待主链）；查询失败/超时一律静默跳过。
+      probeDelivery(port, j.id, (dv) => {
+        if (dv && dv.state === 'failed') {
+          console.error('[WARN] 确认卡投递失败 #' + j.id + ' errcode=' + (dv.errcode == null ? '-' : dv.errcode)
+            + ' —— 你很可能收不到这张卡；别盲等，回 IDE 处理（详见 service.log / notify-log.jsonl）');
+        } else if (dv && dv.state === 'unverified' && !a.json) {
+          console.error('[WARN] #' + j.id + ' 已发出但平台未回 message_id（' + (dv.errcode || '?') + '）—— 送达无法确认');
+        }
+        startWait();
+      });
     });
   });
-});
-req.setTimeout(5000, () => req.destroy(new Error('timeout')));
-req.on('error', (e) => {
-  console.error('[ERR] 服务不可用：' + e.message + '（先运行 tools/qqbot/start-service.ps1）');
+  req.setTimeout(5000, () => req.destroy(new Error('timeout')));
+  req.on('error', (e) => {
+    console.error('[ERR] 服务不可用：' + e.message + '（先运行 tools/qqbot/start-service.ps1）');
+    process.exit(1);
+  });
+  req.write(body); req.end();
+})().catch((e) => {
+  console.error('[ERR] ' + ((e && e.message) || e));
   process.exit(1);
 });
-req.write(body); req.end();

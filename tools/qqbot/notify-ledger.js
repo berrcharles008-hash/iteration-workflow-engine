@@ -1,6 +1,6 @@
 'use strict';
 // notify-ledger.js —— 推送台账读写层（REQ-009b / T1-1）：append-only JSONL，字段序固定
-// ts,kind,session,what,via,status,errcode,message_id,ref,phase,verified,verified_at；绝不抛出；归档只读。
+// ts,kind,session,what,via,status,errcode,message_id,ref,phase,verified,verified_at,created_at,latency_ms；绝不抛出；归档只读。
 const fs = require('fs');
 const path = require('path');
 
@@ -29,6 +29,8 @@ function append(rec) {
       phase: f.phase == null || f.phase === '' ? 'enqueue' : String(f.phase),
       verified: f.verified === true,
       verified_at: f.verified_at === undefined ? null : f.verified_at,
+      created_at: f.created_at === undefined ? null : f.created_at,
+      latency_ms: f.latency_ms === undefined ? null : f.latency_ms,
     };
     fs.mkdirSync(DIR, { recursive: true });
     try { if (fs.statSync(FILE).size > MAX_BYTES) console.error('[WARN] notify-log.jsonl > 1MB (archive pending)'); } catch (e) {}
@@ -91,6 +93,7 @@ function resolveLedger(rows) {
     const key = hasRef ? String(raw.ref) : '__noref:' + i;
     const status = raw.status == null || raw.status === '' ? 'unknown' : String(raw.status);
     const phase = raw.phase == null || raw.phase === '' ? 'enqueue' : String(raw.phase);
+    if (phase === 'answer') continue;
     const row = Object.assign({}, raw, { status: status, phase: phase });
     const rank = PHASE_RANK[phase] || 1;
     const prev = picked.get(key);

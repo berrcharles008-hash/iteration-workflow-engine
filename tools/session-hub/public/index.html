@@ -1227,10 +1227,11 @@ function pollDialog() {
       if (!d || (d.offline && (!d.items || !d.items.length))) { el.innerHTML = '<div class="off">QQ 服务离线</div>'; return; }
       if (!d.items || !d.items.length) { el.innerHTML = '<div class="off">（暂无问答记录）</div>'; return; }
       var L = ['<table><tr><th>时间</th><th>方向</th><th>内容</th><th>状态</th></tr>'];
+      var ptag = '[' + PROJ_TAG + (PROJ_NAME ? ' ' + PROJ_NAME : '') + '] ';
       for (var i = 0; i < d.items.length; i++) {
         var x = d.items[i];
         var ts = x.ts ? fmtLocal(x.ts, 'hms') : '-';   // ★ 本地时区（原切片显示 UTC，早 8h）
-        L.push('<tr><td>' + esc(ts) + '</td><td>→ 问</td><td>#' + esc(x.id) + ' [' + esc(x.kind || '-') + '] ' + esc(String(x.prompt || '').split(/\r?\n/)[0].slice(0, 110)) + '</td><td>' + esc(x.status) + '</td></tr>');
+        L.push('<tr><td>' + esc(ts) + '</td><td>→ 问</td><td>' + esc(ptag) + '#' + esc(x.id) + ' [' + esc(x.kind || '-') + '] ' + esc(String(x.prompt || '').split(/\r?\n/)[0].slice(0, 110)) + '</td><td>' + esc(x.status) + '</td></tr>');
         if (x.answer) L.push('<tr><td></td><td>← 答</td><td>' + esc(x.answer) + (x.text ? '：' + esc(x.text) : '') + '</td><td></td></tr>');
       }
       L.push('</table>');

@@ -47,6 +47,8 @@ async function getToken() {
   const j = JSON.parse(r.raw); if (!j.access_token) throw new Error('token 失败 ' + r.raw); return j.access_token;
 }
 async function send(content, token) {
+  const tag = portGuard.projectLabel(__dirname);
+  if (tag && !String(content).split(/\r?\n/).some((ln) => ln.indexOf(tag) >= 0)) content = tag + ' ' + content;
   const r = await postJson('api.sgroup.qq.com', '/v2/users/' + openId + '/messages',
     { content, msg_type: 0 }, { Authorization: 'QQBot ' + token, 'X-UnionAppid': appId });
   let json = null;
