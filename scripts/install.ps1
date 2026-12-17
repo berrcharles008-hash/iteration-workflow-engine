@@ -53,7 +53,8 @@
 #          · 原安装只复制 .codex/hooks/gate-check.mjs，却没有写 .codex/hooks.json ⇒ Hook 静默失效；
 #          · 新增 Codex Step 4b：幂等合并 hooks.PreToolUse，命令使用项目绝对路径并修正旧相对路径；
 #          · Step 8 对 .codex/hooks.json 做结构化精确校验，并以 --ide codex 跑门禁自检；
-#          · 暂不注册 team-wait-guard：Codex 子 Agent 工具语义尚未适配。
+#          · 2026-12-17：Codex 宿主已适配 team-wait-guard（Step 4b-2 幂等注册
+#            PreToolUse --dispatch / Stop --stop-guard / PostToolUse --bind-ask）。
 # ============================================================
 
 param(
@@ -1043,6 +1044,92 @@ if ($DetectedIde -eq "codebuddy" -and $HookTarget -and (Test-Path $settingsPath)
     } catch {
         Write-Host "  ❌ Failed to register team-wait-guard: $_"
         Write-Host "     Manual fix: hooks.PreToolUse += $wgPre ; hooks.Stop += $wgStop"
+    }
+} elseif ($DetectedIde -eq "codex" -and $HookTarget) {
+    # ★ 2026-12-17 Codex 适配：.codex/hooks.json 三条幂等注册（绝对路径；保留 gate-check 原条目）。
+    $settingsPath = ".codex\hooks.json"
+    $wgAbs  = [IO.Path]::GetFullPath((Join-Path $PWD.ProviderPath (Join-Path $SkillTarget 'engine\gate\team-wait-guard.mjs')))
+    $wgPre  = 'node "' + $wgAbs + '" --dispatch'
+    $wgStop = 'node "' + $wgAbs + '" --stop-guard'
+    $wgPost = 'node "' + $wgAbs + '" --bind-ask'
+    if (Test-Path -LiteralPath $settingsPath) {
+        try {
+            $raw = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8
+            $json = $raw | ConvertFrom-Json
+            if ($null -eq $json -or $json -is [System.Array] -or $json -is [string] -or $json -is [ValueType]) {
+                throw "hooks.json 根节点必须是 JSON object"
+            }
+            if ($null -eq $json.hooks) {
+                $json | Add-Member -NotePropertyName hooks -NotePropertyValue ([PSCustomObject]@{}) -Force
+            } elseif ($json.hooks -is [System.Array] -or $json.hooks -is [string] -or $json.hooks -is [ValueType]) {
+                throw "hooks 必须是 JSON object"
+            }
+            foreach ($evt in @('PreToolUse', 'Stop', 'PostToolUse')) {
+                if ($null -eq $json.hooks.$evt) {
+                    $json.hooks | Add-Member -NotePropertyName $evt -NotePropertyValue @() -Force
+                } else {
+                    $json.hooks.$evt = @($json.hooks.$evt)
+                }
+            }
+            $changed = $false
+            if (-not (Test-HookCommand -SettingsPath $settingsPath -HookName 'PreToolUse' -Pattern 'team-wait-guard\.mjs.*--dispatch')) {
+                $preEntry = [PSCustomObject]@{
+                    matcher = ".*"
+                    hooks   = @([PSCustomObject]@{ type = "command"; command = $wgPre; timeout = 10 })
+                }
+                $json.hooks.PreToolUse = @($json.hooks.PreToolUse) + $preEntry
+                $changed = $true
+                Write-Host "  ✅ team-wait-guard registered (Codex PreToolUse --dispatch)"
+            } else {
+                Write-Host "  ✅ team-wait-guard already registered (Codex PreToolUse)"
+            }
+            if (-not (Test-HookCommand -SettingsPath $settingsPath -HookName 'Stop' -Pattern 'team-wait-guard\.mjs.*--stop-guard')) {
+                $stopEntry = [PSCustomObject]@{
+                    matcher = ".*"
+                    hooks   = @([PSCustomObject]@{ type = "command"; command = $wgStop; timeout = 10 })
+                }
+                $json.hooks.Stop = @($json.hooks.Stop) + $stopEntry
+                $changed = $true
+                Write-Host "  ✅ team-wait-guard registered (Codex Stop --stop-guard)"
+            } else {
+                Write-Host "  ✅ team-wait-guard already registered (Codex Stop)"
+            }
+            if (-not (Test-HookCommand -SettingsPath $settingsPath -HookName 'PostToolUse' -Pattern 'team-wait-guard\.mjs.*--bind-ask')) {
+                $postEntry = [PSCustomObject]@{
+                    matcher = "Bash|execute_command"
+                    hooks   = @([PSCustomObject]@{ type = "command"; command = $wgPost; timeout = 10 })
+                }
+                $json.hooks.PostToolUse = @($json.hooks.PostToolUse) + $postEntry
+                $changed = $true
+                Write-Host "  ✅ team-wait-guard registered (Codex PostToolUse --bind-ask)"
+            } else {
+                Write-Host "  ✅ team-wait-guard already registered (Codex PostToolUse)"
+            }
+            if ($changed) {
+                $backup = "$settingsPath.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+                Copy-Item -LiteralPath $settingsPath -Destination $backup -Force
+                [IO.File]::WriteAllText([IO.Path]::GetFullPath((Join-Path $PWD.ProviderPath $settingsPath)), ($json | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+                Write-Host "     (backup: $backup)"
+            }
+            # 写回后自校验：三事件数组非空 + 三条命令命中 + gate-check 仍在（失败不静默）
+            $chk = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $preOk  = (@($chk.hooks.PreToolUse).Count -ge 1) -and (Test-HookCommand -SettingsPath $settingsPath -HookName 'PreToolUse' -Pattern 'team-wait-guard\.mjs.*--dispatch')
+            $stopOk = (@($chk.hooks.Stop).Count -ge 1) -and (Test-HookCommand -SettingsPath $settingsPath -HookName 'Stop' -Pattern 'team-wait-guard\.mjs.*--stop-guard')
+            $postOk = (@($chk.hooks.PostToolUse).Count -ge 1) -and (Test-HookCommand -SettingsPath $settingsPath -HookName 'PostToolUse' -Pattern 'team-wait-guard\.mjs.*--bind-ask')
+            $gateOk = Test-HookCommand -SettingsPath $settingsPath -HookName 'PreToolUse' -Pattern 'gate-check\.mjs'
+            if (-not ($preOk -and $stopOk -and $postOk -and $gateOk)) {
+                Write-Host "  ❌ .codex/hooks.json self-check failed (pre=$preOk stop=$stopOk post=$postOk gate=$gateOk)"
+                Write-Host "     Manual fix: restore backup or register team-wait-guard hooks"
+                exit 1
+            }
+            Write-Host "  ✅ .codex/hooks.json verified (PreToolUse/Stop/PostToolUse + gate-check)"
+        } catch {
+            Write-Host "  ❌ Failed to register team-wait-guard (Codex): $_"
+            Write-Host "     Manual fix: hooks.PreToolUse += $wgPre ; hooks.Stop += $wgStop ; hooks.PostToolUse += $wgPost"
+            exit 1
+        }
+    } else {
+        Write-Host "  ⚠  .codex\hooks.json not found; team-wait-guard not registered (run Step 4b first)"
     }
 }
 

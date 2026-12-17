@@ -97,6 +97,14 @@
   同 `tool_use_id` 幂等；命令须含 `ask.js` + `--prompt`、输出须含强签名（`#id=`+`#ts=`，或 `--json` 的 `"id":N`），
   且台账须存在窗口内同 id 的 register。**归属不明一律放行**（fail-open，同 ⑤）。
   **回滚**：删 `.codebuddy/temp/qq-ask-bind.jsonl` 即等于「无 bind」，回到 register 口径，台账无需迁移。
+- ★ **⑦ Codex 宿主映射与 wait 语义（2026-12-17）**：Codex hook 侧工具名与 CodeBuddy 不同 ——
+  派发 = `collaborationspawn_agent`（入参 `{fork_turns, message, task_name}`，**无 `name`**，成员名取
+  `task_name`）；等待 = `collaborationwait_agent`（**同步工具调用**，不是派发成员）；shell 仍为 `Bash`。
+  `team-wait-guard.mjs --dispatch` 把 wait 调用记入 `sessions[].waits[]`（**不**记 `dispatched[]`、不重置
+  看守位 ⇒ 不触发 Stop 的派发拦截），`judgeAsk` 将 `waits[]` 与 `dispatched[]` 并列为「登记后已派
+  waiter」的消费者证据（按登记所属会话 + 时间窗过滤）。Codex 侧三条腿注册 = PreToolUse `--dispatch`
+  （matcher `.*`）+ Stop `--stop-guard`（matcher `.*`，stderr + exit 2 方式 A 实测有效）+ PostToolUse
+  `--bind-ask`（matcher `Bash|execute_command`）；台账路径统一 `{IDE}/temp`。
 - **为什么由登记方写台账、而不是 hook 解析命令行**：PreToolUse 阶段拿不到 `#N`（服务端分配、只出现在工具返回）；
   按 `ask.js` 字面匹配会把 `Get-Content …ask.js` 之类全记成登记（误拦概率≈1）；包装调用又会完全不命中。
 - **明确不做**：Stop 侧**不能唤醒/续跑**原会话（IDE 不可外部注入）⇒ 只是「事后拦一次 + 防丢」，

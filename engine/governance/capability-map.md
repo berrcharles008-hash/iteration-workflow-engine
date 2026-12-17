@@ -105,7 +105,7 @@
 | 确认门 QQ 登记 | 未登记 ⇒ 单向提醒（G1） | `engine/gate/gate-check.mjs` | ✅ |
 | 接管会话面板 | hub 确认/接管/派发（共享型可选组件；`-WithSessionHub` 只分发代码，不登记项目/不起服务） | 宿主层 %LOCALAPPDATA%\codebuddy-hub（源 = 引擎仓库 tools/session-hub/） | ✅ |
 | 成员等待协议 | 回合内等待（team-out 标记分片轮询 ≤10min + 总 30min 超时兜底） | `../flow/phase-04.md` · `../collab/team-agent-strategy.md` | ⏳ |
-| Codex 宿主 Team 等待 | `spawn_agent` / `wait_agent` 映射；主 Agent 结束回合前必须收口；无 team-wait-guard / auto-resume（未验证） | `../flow/phase-04.md` · `../collab/team-agent-strategy.md` | ✅ |
+| Codex 宿主 Team 等待 | `spawn_agent` / `wait_agent` 映射；主 Agent 结束回合前必须收口；team-wait-guard 三事件已接入（selftest 43/43 + headless 实测），auto-resume 仍不承诺 | `../flow/phase-04.md` · `../collab/team-agent-strategy.md` · `../collab/waiting-protocol.md` §6 ⑦ | ✅ |
 
 ## 7. 质量与审计（14）
 
@@ -119,7 +119,7 @@
 | 03 两表完整性机检（**M1/M2 执行面，非新机制**） | 有前端页面改动的 03 缺 §2.3.1/§2.3.2 ⇒ 判红；极简豁免 / 存量只 WARN | `scripts/check-03-page-tables.py` · `../flow/phase-03.md` 通过条件 · A11 | ✅ |
 | 占位符扫描与归零 | 五类 schema 分类 + 未归类归零 + CSV 指标 | `scripts/scan-placeholders.py` · `../context/template-injection.md` §2.4 | ✅ |
 | 模板覆盖校验 | R1~R5/W1~W5 | `scripts/validate-template-coverage.py` | ✅ |
-| 门禁回归 | 87 源仓 / 110 两宿主安装态 / 127 Codex 适配态（全量看 SKIP=0） | `scripts/run-gate-tests.mjs` | ✅ |
+| 门禁回归 | 87 源仓 / 110 两宿主安装态 / 134 Codex 适配态（全量看 SKIP=0） | `scripts/run-gate-tests.mjs` | ✅ |
 | 状态机回归 | T1~T30（102 例） | `scripts/run-state-tests.py` | ✅ |
 | 记忆配额检查 | 索引 + 分片 | `scripts/memory_quota.py` | ✅ |
 | 文档版式 | doc_lint | `scripts/doc_lint.py` · `../domain/doc-style-guide.md` | ✅ |

@@ -9,11 +9,14 @@
  *   模型一次不照做即失效。本脚本把"结束回合前必须核对收口"做进 **Stop hook**：
  *   平台层拒绝结束 + stderr 回灌给模型（语义已实测，见 .codebuddy/temp/stop-probe/）。
  *
- * 两种模式（同文件，靠 argv 分流）：
- *   --dispatch    PreToolUse：识别「异步成员派发」（task 且 tool_input.name 非空）→ 记台账，永远 exit 0
+ * 四种模式（同文件，靠 argv 分流）：
+ *   --dispatch    PreToolUse：识别「异步成员派发」→ 记台账，永远 exit 0。
+ *                 CodeBuddy：task 且 tool_input.name 非空；Codex：collaborationspawn_agent
+ *                 且 tool_input.task_name 非空；Codex 的 collaborationwait_agent 只记 waits[]
  *   --stop-guard  Stop：本会话有未核对的派发 ⇒ stderr + exit 2（阻断结束）；否则 exit 0
+ *   --bind-ask    PostToolUse：从 ask.js shell 返回解析 #id，按 hook session_id 钉归属
  *   --status      打印台账（人工排查）
- *   --selftest    内置回归（6 场景，不依赖 stdin）
+ *   --selftest    内置回归（43 场景，不依赖 stdin）
  *
  * 安全设计（重要，勿改）：
  *   · **fail-open**：任何自身异常 / stdin 不可解析 ⇒ exit 0 放行。理由与 gate-check 相反 ——
@@ -118,7 +121,7 @@ function saveState(state, file) {
 }
 
 // ── 派发识别：异步成员 = task 工具且携带 name（同步子代理无 name，天然阻塞，不需看守） ──
-const DISPATCH_TOOL_RE = /^(task|agent|subagent|dispatch_agent|team_member)$/i;
+const DISPATCH_TOOL_RE = /^(task|agent|subagent|dispatch_agent|team_member|collaboration_*spawn_agent)$/i;
 
 /**
  * 会话目录名（convId）—— 跨事件**精确**关联键。
@@ -145,9 +148,20 @@ function extractDispatch(inp) {
   const tool = String(inp.tool_name || '');
   if (!DISPATCH_TOOL_RE.test(tool)) return null;
   const ti = inp.tool_input || {};
-  const name = ti.name || ti.agent_name || ti.member_name || '';
+  const name = ti.name || ti.agent_name || ti.member_name || ti.task_name || '';
   if (!name || typeof name !== 'string') return null;
   return { name, subagent: ti.subagent_name || ti.agentType || '', convId: extractConvId(inp) };
+}
+
+/**
+ * Codex 宿主：等待是同步工具调用（collaborationwait_agent），不是派发成员。
+ * 命中返回 { convId }，由 handleDispatch 记入 sessions[sid].waits[] 作为消费者证据；
+ * 不写 dispatched[]，不触发 Stop 的派发守卫。
+ */
+function extractWait(inp) {
+  const tool = String(inp.tool_name || '');
+  if (!/^collaboration_*wait_agent$/i.test(tool)) return null;
+  return { convId: extractConvId(inp) };
 }
 
 /**
@@ -368,20 +382,27 @@ function judgeAsk(sid, myConv, state, ledgerFile) {
   const pick = pickX.r;
   const pickTs = Number(pick.t || 0);
 
-  // 模式 D：登记之后派过 waiter 成员 ⇒ 有消费者
+  // 模式 D：登记之后派过 waiter 成员（CodeBuddy）或调用过 wait_agent（Codex）⇒ 有消费者
   // ★ 2026-12-15：只查**登记所属会话**（owner 命中的 state 记录）+ 当前会话的派发记录，
   //   不再扫描所有会话 —— 否则「其他会话派过 waiter」会被误当本会话消费者证据（§6.3）。
+  // ★ 2026-12-17 Codex：wait_agent 是同步工具，记在 sessions[].waits[]（不混入 dispatched[]），
+  //   与 dispatched[] 同为「登记之后的消费者证据」。
   const ownRec = state.sessions[sid] || {};
   const ownDispatched = Array.isArray(ownRec.dispatched) ? ownRec.dispatched : [];
+  const ownWaits = Array.isArray(ownRec.waits) ? ownRec.waits : [];
   const owned = Object.keys(state.sessions)
     .filter((k) => sameSess(k, pickX.owner) || sameSess(k, sid) || sameSess(k, myConv))
     .map((k) => state.sessions[k]);
-  const dispatched = ([]).concat(
+  const consumers = ([]).concat(
     ownDispatched,
-    owned.reduce((acc, r) => acc.concat(Array.isArray(r && r.dispatched) ? r.dispatched : []), []),
+    ownWaits,
+    owned.reduce((acc, r) => acc.concat(
+      Array.isArray(r && r.dispatched) ? r.dispatched : [],
+      Array.isArray(r && r.waits) ? r.waits : [],
+    ), []),
   )
     .filter((d) => d && Number(d.ts || 0) >= pickTs);
-  if (dispatched.length) return null;
+  if (consumers.length) return null;
 
   // 每个 id 只拦一次（不因新登记重置 ⇒ 防「拦→重跑 ask→再拦」livelock）
   // ★ 键归一（去横线+小写）避免同会话两个键导致重复拦；写回用归一键，读时双读旧键一版。
@@ -401,10 +422,23 @@ function judgeAsk(sid, myConv, state, ledgerFile) {
 /** 返回 { code, stderr } —— 纯函数，供 --selftest 直接调用 */
 function handleDispatch(inp, file) {
   const d = extractDispatch(inp);
-  if (!d) return { code: 0, stderr: '' };
+  const w = d ? null : extractWait(inp);
+  if (!d && !w) return { code: 0, stderr: '' };
   const sid = String(inp.session_id || 'unknown');
   const state = loadState(file);
   const rec = state.sessions[sid] || { dispatched: [], guarded: false };
+  if (w) {
+    // Codex：wait_agent 是同步等待工具 —— 只记消费者证据，不动派发台账/看守位。
+    if (!Array.isArray(rec.waits)) rec.waits = [];
+    rec.waits.push({ ts: Date.now(), convId: w.convId || '' });
+    if (rec.waits.length > MAX_DISPATCH_PER_SESSION) {
+      rec.waits = rec.waits.slice(-MAX_DISPATCH_PER_SESSION);
+    }
+    state.sessions[sid] = rec;
+    saveState(state, file);
+    log('WAIT', `${sid.slice(0, 8)} conv=${(w.convId || '-').slice(0, 8)} keys=[${Object.keys(inp).join(',')}]`);
+    return { code: 0, stderr: '' };
+  }
   rec.dispatched.push({ name: d.name, subagent: d.subagent, ts: Date.now(), convId: d.convId || '' });
   if (rec.dispatched.length > MAX_DISPATCH_PER_SESSION) {
     rec.dispatched = rec.dispatched.slice(-MAX_DISPATCH_PER_SESSION);
@@ -763,6 +797,45 @@ function selftest() {
     const in1 = bindIn({ tool_response: '#id=73\n#ts=2026-12-15T00:00:00Z', tool_use_id: 'tu-idem' });
     handleBindAsk(in1, bf); handleBindAsk(in1, bf);
     return loadBinds(bf).filter((b) => String(b.id) === '73').length === 1;
+  });
+
+  // ── ★ 2026-12-17 Codex 宿主适配回归（㊴~㊷）──
+  T('㊴ Codex：collaborationspawn_agent + task_name 登记成员名', () => {
+    reset();
+    const r = handleDispatch({ session_id: SID, tool_name: 'collaborationspawn_agent',
+      tool_input: { fork_turns: 'all', message: 'x', task_name: 'math_check' } }, file);
+    const rec = loadState(file).sessions[SID] || {};
+    const arr = Array.isArray(rec.dispatched) ? rec.dispatched : [];
+    return r.code === 0 && arr.length === 1 && arr[0].name === 'math_check';
+  });
+  T('㊵ Codex：collaborationwait_agent 作为消费者证据 ⇒ Stop 放行（wait-only）', () => {
+    reset();
+    writeLedger([regEv(80, { conv: '' })]);
+    writeBind([bindEv(80, SID)]);
+    const rw = handleDispatch({ session_id: SID, tool_name: 'collaborationwait_agent', tool_input: { timeout_ms: 1000 } }, file);
+    const rec = loadState(file).sessions[SID] || {};
+    const rs = handleStop(stopIn(), file);
+    return rw.code === 0 && Array.isArray(rec.waits) && rec.waits.length === 1
+      && Array.isArray(rec.dispatched) && rec.dispatched.length === 0 && rs.code === 0;
+  });
+  T('㊶ Codex：他会话的 wait_agent 不算本会话消费者证据（仍拦）', () => {
+    reset();
+    writeLedger([regEv(81, { conv: SID })]);
+    handleDispatch({ session_id: 'other-conv', tool_name: 'collaborationwait_agent', tool_input: { timeout_ms: 1000 } }, file);
+    const r = handleStop(stopIn(), file);
+    return r.code === 2 && r.stderr.indexOf('#81') >= 0;
+  });
+  T('㊷ Codex：PostToolUse 字符串 tool_response 仍可 bind（ask.js 回归）', () => {
+    reset();
+    writeLedger([regEv(82, { conv: '' })]);
+    handleBindAsk({
+      tool_name: 'Bash',
+      tool_input: { command: 'node tools/qqbot/ask.js --prompt hi' },
+      tool_response: '已登记 "#' + 82 + '" 并推送 QQ\n#id=82\n#ts=2026-12-17T00:00:00.000Z',
+      tool_use_id: 'tu-codex-str', session_id: SID,
+    }, bf);
+    const b = loadBinds(bf);
+    return b.length === 1 && String(b[0].id) === '82' && String(b[0].conv) === SID;
   });
 
   const pass = cases.filter(([ok]) => ok).length;

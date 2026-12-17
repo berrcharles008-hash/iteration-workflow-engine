@@ -77,7 +77,9 @@ Codex 安装的 Step 8 会执行 `--ide codex` 回归；回归失败时安装器
   `engine/gate/gate-check.mjs`。
 - 移动项目目录后，绝对路径会失效；重新运行安装器即可修正。
 - `.codex/hooks.json` 不是合法 JSON 时，安装器会保留备份并硬失败，不会静默重建用户配置。
-- 当前只注册修改门禁的 `PreToolUse`；**不注册** `team-wait-guard`，原因见支持边界。
+- 修改门禁 `PreToolUse` 之外，安装器还会幂等注册 `team-wait-guard` 三条：PreToolUse
+  `--dispatch`（matcher `.*`）、Stop `--stop-guard`（matcher `.*`）、PostToolUse `--bind-ask`
+  （matcher `Bash|execute_command`）；保留既有 gate-check 条目并做三事件自校验。
 
 ### 3.1 POSIX 手工注册模板（`install.sh` 不写 `hooks.json`）
 
@@ -180,7 +182,7 @@ python .codex\skills\iteration-workflow\scripts\run-state-tests.py
 | Hook 注册 | 已接入 | `.codex/hooks.json` → `PreToolUse`，安装后有结构化自检。 |
 | 跨平台安装 | **仅 Windows** | 已验证 `install.ps1 -Ide codex`；`install.sh` 未接入 `.codex/hooks.json`。 |
 | 命令通道门禁 | 沿用现有语义 | Codex shell 工具名与 Claude/CodeBuddy 不完全相同，需以回归结果为准。 |
-| Team Agent / 子代理收口 | **未支持** | 不注册 `team-wait-guard`；Codex 子 Agent 工具名和结束语义尚未适配，不应宣称团队等待硬门禁生效。 |
+| Team Agent / 子代理收口 | **已支持（2026-12-17）** | 注册 `team-wait-guard` 三条 hook：`collaborationspawn_agent` + `task_name` 记派发、`collaborationwait_agent` 记 `waits[]` 作消费者证据、Stop 以 stderr + exit 2 阻断。auto-resume 仍不承诺。 |
 | 冷启动记忆微核 | **不适用** | Codex 不使用 `.codebuddy/memory/MEMORY.md`；安装器跳过 `setup-gate.py`。 |
 | `.claude`/`.codebuddy` 状态双写 | 不承诺 | Codex 使用自身 `.codex/skills/.../runtime/`；现有双写规则仍以原宿主为准。 |
 

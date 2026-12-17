@@ -26,7 +26,9 @@
 **★ `{IDE}` 单花括号占位符解析约定（2026-09-29 新增；引擎文档 `{IDE}/…` 一律按此解析）**：
 
 1. `{IDE}` = 当前宿主 IDE 目录（= 上表 `IDE` 值）。取值表本轮承诺 **CodeBuddy `.codebuddy` / Claude Code `.claude` / Codex `.codex` / deepai-code `.agents`** 四值；
-   Cursor `.cursor` 已被 hook 识别，但当前**不承诺**其引擎副本存在。Codex 副本由 `adapters/codex/` 接入，Codex Team Agent 子代理语义尚未适配。
+   Cursor `.cursor` 已被 hook 识别，但当前**不承诺**其引擎副本存在。Codex 副本由 `adapters/codex/` 接入；
+   ★ 2026-12-17 起 Codex 的 Team 等待语义**已适配**（`collaborationspawn_agent` + `task_name` 派发、
+   `collaborationwait_agent` 记 `waits[]`；三条 hook 注册见 `../collab/waiting-protocol.md` §6 ⑦）。
    ★ deepai-code（`.agents`）于 2026-12-08（方案 D）升格为正式宿主：实现层归一 + shim 白名单 + state-apply 侧解析 + 逃生口候选 + memory 豁免同批落地。
 2. 实现层路径白名单**必须逐宿主枚举**（`engine/gate/gate-check.mjs` 的数组字面量），故**不变量化**；`{IDE}` 仅用于文档指代，
    读到「实现未跟随文档」时按本理解读，不得据此改 hook。

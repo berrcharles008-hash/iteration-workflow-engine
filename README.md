@@ -118,6 +118,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <引擎仓库>\scripts\insta
 - 产物：`.codex/skills/iteration-workflow/`、`.codex/hooks/gate-check.mjs`、`.codex/hooks.json`；
 - 注册项：`hooks.PreToolUse[].hooks[].command` → `node "<项目根>/.codex/hooks/gate-check.mjs"`
   （安装器 Step 4b 幂等写入/修正；移动项目目录后重跑即修）；
+- Team 等待门禁（2026-12-17 起）：Step 4b-2 追加 `team-wait-guard` 三条 —— PreToolUse
+  `--dispatch`、Stop `--stop-guard`、PostToolUse `--bind-ask`（matcher `Bash|execute_command`），
+  保留 gate-check 并做三事件自校验；
 - 边界：仅 Windows 自动注册；`install.sh` 未接入 `hooks.json` 注册（Linux/macOS 需按下方
   POSIX 模板手工注册，否则门禁不生效）；
 - 状态：随 Codex 适配回流（REQ-022，2026-12-01）落地 —— Step 8 对 `.codex/hooks.json` 做
