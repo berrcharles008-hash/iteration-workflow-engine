@@ -596,7 +596,7 @@ ALLOW 后的推进写入 = **同一次写入**中更新 `current_phase` + 落 `p
 phase_confirm:
   from: "04"
   to: "05"
-  by: "ide"              # qq#N（QQ 确认门登记已消费）/ ide（本会话通过语）/ handoff（headless 继承上一代硬编码旧名，见 engine/gate/gate-check.mjs）/ bypass（逃生口，走 BYPASS 审计）
+  by: "ide"              # qq#N（QQ 确认门登记已消费）/ ide（本会话通过语）/ handoff（headless 继承上一代硬编码旧名，见 engine/gate/gate-check.mjs）/ bypass（逃生口，走 BYPASS 审计）/ policy（★ 预授权，精确匹配，见下方「policy 分支」）
   at: "2026-10-01T01:40:00"
   quote: "通过，进入05"   # ★ by=ide 时必填：用户通过语**逐字原文**（无 quote 视为无效留痕；
                           #   引用无授权答复 / 含 answer= 等元数据会被 state-apply 拒绝，见 waiting-protocol §5/§8）
@@ -607,6 +607,17 @@ phase_confirm:
 - ★ **无原话的答复不得作为 `by:"ide"` 来源**（TOOL-ANSWERKIND · 2026-10-20）：`defer-ide`（QQ 作废、未作答）/`cancel`/`timeout` 天生无"用户通过语"；机器校验在 `state-apply.py`（`--quote-src` 逐字命中 / 元数据拒绝 / 引用无授权 `ask#N` 拒绝），细则见 `../collab/waiting-protocol.md` §5/§8。
 - **观测期说明**：`gate-check.mjs` 对 current_phase 变更当前为**通知不拦截**（fail-open，QQ 推送留痕缺失告警）；强制化（fail-closed 拦截）须另行拍板（RESUME-3 批次 3 路线 I → G1）。
 - 等待用户确认的方式（A/B/D + 时限/退化）见 `engine/collab/waiting-protocol.md`。
+
+#### `policy` 分支（★ 2026-12-17-007 P1 预授权）
+
+- **语义**：用户在某一轮**一次性**授权「到某阶段前不再逐段确认」，凭据仍是已登记的 `ask#N`。
+- **判定**：`state-apply.py` 走**精确匹配** `by == 'policy'`（不进 `startswith` 前缀组，防 `policyXxx`）；
+  `gate-check.mjs` 的 `okConfirm` 同样用 `String(c.by) === 'policy'` 精确判定。
+- **前置**：`state.yaml` 有 `run_policy` 块且 7 条校验全过（见 `../state/state-protocol.md` §9.6-A），
+  其中 **目标 05 时 `04/step-1-6-user-confirm` 必须 completed** —— 预授权不会放宽 04 的人工批准。
+- **留痕**：`phase_confirm.by="policy"` + `quote="grant_ref=ask#N（预授权至 05）"`（自动生成，仍过 `verify_quote`）。
+- **硬停**：`stop_on` 六条；其中 `design_changed` / blockers 由校验链机械拒绝，
+  `self_heal_exhausted` / `context_budget_yellow` 为纪律项（07 审计）。
 
 #### 与 三-A 的关系
 

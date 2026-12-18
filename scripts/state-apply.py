@@ -230,6 +230,94 @@ def verify_quote(quote, quote_src):
     return True, ''
 
 
+# ── P1 预授权（by=policy）────────────────────────────────────
+# 迭代 2026-12-17-007：`phase-advance --confirm-by policy --grant-ref ask#N`
+# 7 条机械校验见 docs/iterations/2026-12-17-007-*/03-技术方案.md §1.2。
+POLICY_STOP_ON = ('gate_fail', 'need_human_decision', 'design_changed',
+                  'dangerous_op', 'self_heal_exhausted', 'context_budget_yellow')
+
+
+def block_scalars(lines, key):
+    """读顶层块内的直接子标量 → {k: v}；块缺失返回 None（只读）"""
+    rx = re.compile(r'^' + re.escape(key) + r':\s*$')
+    for i, ln in enumerate(lines):
+        if not rx.match(ln):
+            continue
+        out = {}
+        j = i + 1
+        while j < len(lines):
+            ln2 = lines[j]
+            if ln2.strip() == '':
+                j += 1
+                continue
+            if not ln2.startswith('  '):
+                break
+            m = re.match(r'^  ([A-Za-z_][A-Za-z0-9_]*):\s*"?([^"\n]*?)"?\s*$', ln2)
+            if m:
+                out[m.group(1)] = m.group(2).strip()
+            j += 1
+        return out
+    return None
+
+
+def verify_run_policy(lines, target, grant_ref):
+    """`by=policy` 的 7 条校验。返回 (ok, reason, policy)。
+
+    ① --grant-ref 必填且形如 ask#N；② run_policy 存在且 grant_ref 相同；
+    ③ 目标 ≤ scope_until_phase；④ 目标 05 须 04/step-1-6-user-confirm completed；
+    ⑤ 答案文件 allowed=true（consumedAt 缺失只记 NOTE）；⑥ 无 open 缺陷且 design_changed 全 false；
+    ⑦ blockers 为空。
+    """
+    ref = (grant_ref or '').strip()
+    if not ref:
+        return False, '--grant-ref 必填（形如 ask#7）', {}
+    if not re.fullmatch(r'ask#\d+', ref):
+        return False, '--grant-ref 格式非法（须形如 ask#7）：' + ref, {}
+    pol = block_scalars(lines, 'run_policy')
+    if pol is None:
+        return False, 'state 无 run_policy 块（未登记预授权）', {}
+    if (pol.get('grant_ref') or '') != ref:
+        return False, 'grant_ref 不匹配（state=%r 入参=%r）' % (pol.get('grant_ref'), ref), pol
+    scope = pol.get('scope_until_phase') or ''
+    if not re.fullmatch(r'0[1-7]', scope):
+        return False, 'run_policy.scope_until_phase 非法：' + repr(scope), pol
+    if target > scope:
+        return False, '目标阶段 %s 超出预授权范围（scope_until_phase=%s）' % (target, scope), pol
+    if target == '05':
+        st = [x for x in parse_steps(lines) if x['id'] == 'step-1-6-user-confirm']
+        if not st or st[0]['status'] != 'completed':
+            return False, '推进到 05 前必须完成 04/step-1-6-user-confirm（人工批准任务清单）', pol
+    ans_id = ref.split('#', 1)[1]
+    p = answer_file(ans_id)
+    if p is None:
+        return False, '预授权答案文件不存在（%s 未登记/已清理）' % ref, pol
+    try:
+        j = json.loads(p.read_text(encoding='utf-8', errors='replace').lstrip('\ufeff'))
+    except Exception as e:
+        return False, '预授权答案文件无法解析：%s' % e, pol
+    if not answer_allowed(j):
+        return False, ('预授权答复无授权（answer=%r ⇒ allowed=false）'
+                       % (j.get('answer') if isinstance(j, dict) else None)), pol
+    if not (isinstance(j, dict) and j.get('consumedAt')):
+        say('[NOTE] %s 答案无 consumedAt（ask.js --wait 不写该字段），按 allowed=true 放行' % ref)
+    kind, _s, _e, items = list_span(lines, 'defects')
+    if kind == 'block':
+        for a, b, did in items:
+            seg = '\n'.join(lines[a:b])
+            m_st = re.search(r'status:\s*"?([A-Za-z_]+)"?', seg)
+            m_dc = re.search(r'design_changed:\s*(true|false)', seg)
+            if m_st and m_st.group(1) == 'open':
+                return False, '存在 open 缺陷 %s，不得自动推进' % (did or '?'), pol
+            if m_dc and m_dc.group(1) == 'true':
+                return False, '缺陷 %s 标记 design_changed=true，须回 03 重评' % (did or '?'), pol
+    kind2, _s2, _e2, bl = list_span(lines, 'blockers')
+    if kind2 == 'block':
+        ids = [x[2] for x in bl if x[2]]
+        if ids:
+            return False, '存在 blocker（%s），不得自动推进' % ','.join(ids), pol
+    return True, '', pol
+
+
 def rt(ide):
     return ROOT / ('.' + ide) / 'skills' / 'iteration-workflow' / 'runtime'
 
@@ -738,6 +826,84 @@ def parse_steps(lines):
     return out
 
 
+def _waterline(lines, steps, phase):
+    """P2 上下文水位（只读）：rounds_ref / steps_done / steps_total / phases_done / tier / hint。
+
+    数据源与判据见 docs/iterations/2026-12-17-007-*/03-技术方案.md §1.3：
+      · rounds_ref = `runtime/metrics/iterations.csv` 列 `rounds` 中「最近 10 个 >0 行」的 p50/p90；
+        缺文件或样本 <5 ⇒ None（tier 不依赖它）。
+      · steps_*    = **当前阶段**（复用 parse_phase_step_table 的 id 映射过滤），不是跨阶段累计。
+      · phases_done = phase_history 中 status=completed 的条数。
+      · tier = green(`phases_done<=2` 且 ratio<0.6) / yellow(`<=4` 且 <0.85) / red(其余)。
+    """
+    rounds = []
+    for side in ('codebuddy', 'claude'):
+        p = ROOT / ('.' + side) / 'skills' / 'iteration-workflow' / 'runtime' / 'metrics' / 'iterations.csv'
+        if not p.is_file():
+            continue
+        try:
+            rows = read_text(p).lstrip('\ufeff').splitlines()
+            hdr = [c.strip() for c in rows[0].split(',')]
+            if 'rounds' not in hdr:
+                break
+            idx = hdr.index('rounds')
+            for ln in rows[1:]:
+                cells = ln.split(',')
+                if len(cells) <= idx:
+                    continue
+                try:
+                    v = int(float(cells[idx] or 0))
+                except ValueError:
+                    continue
+                if v > 0:
+                    rounds.append(v)
+        except Exception:                                     # noqa: BLE001
+            rounds = []
+        break
+    rounds_ref = None
+    if len(rounds) >= 5:
+        sample = sorted(rounds)[-10:]
+
+        def _pct(vals, q):
+            return vals[int(round((len(vals) - 1) * q))]
+
+        rounds_ref = {'p50': _pct(sample, 0.5), 'p90': _pct(sample, 0.9)}
+    try:
+        table = parse_phase_step_table() or {}
+    except Exception:                                         # noqa: BLE001
+        table = {}
+    ids = set((table.get(phase) or {}).keys())
+    done_set = ('completed', 'not_applicable', 'skipped')
+    if ids:
+        tot = len(ids)
+        done = len([x for x in steps if x['id'] in ids and x['status'] in done_set])
+    else:
+        tot = len(steps)
+        done = len([x for x in steps if x['status'] in done_set])
+    ratio = (done / float(tot)) if tot else 0.0
+    phases_done = 0
+    kind, s, e, _items = list_span(lines, 'phase_history')
+    if kind == 'block':
+        for j in range(s + 1, e):
+            if re.search(r'^\s+status:\s*"?completed"?\s*$', lines[j]):
+                phases_done += 1
+    if phases_done <= 2 and ratio < 0.6:
+        tier = 'green'
+    elif phases_done <= 4 and ratio < 0.85:
+        tier = 'yellow'
+    else:
+        tier = 'red'
+    hint = {
+        'green': '正常推进（无需落盘）',
+        'yellow': '先写接力卡 runtime/<迭代ID>.loop-checkpoint.md，再继续',
+        'red': '停止新增读取：只做落盘与交接（接力卡 8 项）',
+    }[tier]
+    if rounds_ref is None:
+        hint += '（历史样本不足，rounds_ref=null）'
+    return {'rounds_ref': rounds_ref, 'steps_done': done, 'steps_total': tot,
+            'phases_done': phases_done, 'tier': tier, 'hint': hint}
+
+
 def cmd_resume(spath, iid, as_json=False):
     """★ 只读：返回「下一步做什么」。硬约束：不建锁、不备份、不写 state 与 ACTIVE（mtime 必须不变）。"""
     text = read_text(spath).replace('\r\n', '\n')
@@ -787,12 +953,21 @@ def cmd_resume(spath, iid, as_json=False):
                   'pending_mandatory': [x['id'] for x in must],
                   'pending_optional': [x['id'] for x in opt_steps]},
         'blockers': blockers, 'recent_events': events[-3:], 'readonly': True,
+        'waterline': _waterline(lines, steps, phase),
     }
     if as_json:
         say(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
     say('迭代 %s ｜ STATUS=%s ｜ PHASE=%s(%s)' % (iid, status or '?', phase or '?', pstat or '?'))
     say('下一步：' + nxt)
+    w = out.get('waterline') or {}
+    rr = w.get('rounds_ref')
+    rr_s = ('p50=%d/p90=%d' % (rr['p50'], rr['p90'])) if rr else 'n/a'
+    say('WATER  %s  steps %d/%d  phases %d  rounds_ref %s'
+        % (w.get('tier', '?'), w.get('steps_done', 0), w.get('steps_total', 0),
+           w.get('phases_done', 0), rr_s))
+    if w.get('hint'):
+        say('水位建议：' + w['hint'])
     if blockers:
         say('阻塞中：' + ','.join(blockers))
     if events:
@@ -2888,17 +3063,28 @@ def main():
             by = opt(args, '--confirm-by', '')
             quote = opt(args, '--quote', '')
             quote_src = opt(args, '--quote-src', '')
+            grant_ref = opt(args, '--grant-ref', '')
             gate = opt(args, '--gate-result', '')
             if not re.fullmatch(r'0[1-7]', to or ''):
                 say('phase-advance 需要 --to <01..07>')
                 return 2
-            if not by or not any(by.startswith(p) or by == p for p in ALLOWED_CONFIRM_BY):
-                say('phase-advance 拒绝：--confirm-by 缺失或非法（允许 qq#N / ide / handoff / bypass）')
+            # ★ policy 走**精确匹配**（不入 startswith 前缀组，防 policyXxx 顺带放行）
+            if not by or not (by == 'policy' or any(by.startswith(p) or by == p for p in ALLOWED_CONFIRM_BY)):
+                say('phase-advance 拒绝：--confirm-by 缺失或非法'
+                    '（允许 qq#N / ide / handoff / bypass / policy）')
                 return 2
             if by == 'auto-judge':
                 say('phase-advance 拒绝：auto-judge 仅限 05 内部步骤，不得用于阶段推进'
                     '（04→05 必须 04/step-1-6 人工批准）')
                 return 2
+            if by == 'policy':
+                okp, whyp, pol = verify_run_policy(lines, to, grant_ref)
+                if not okp:
+                    say('phase-advance 拒绝：' + whyp)
+                    return 2
+                if not quote:
+                    quote = 'grant_ref=%s（预授权至 %s）' % (
+                        grant_ref, pol.get('scope_until_phase') or '05')
             if by == 'ide' and not quote:
                 say('phase-advance 拒绝：by=ide 时 --quote 必填（用户通过语原文）')
                 return 2

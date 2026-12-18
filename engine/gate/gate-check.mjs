@@ -740,7 +740,9 @@ async function phaseAdvanceGuard(relPath) {
     const okConfirm = !!c
       && String(c.from) === String(oldPhase)
       && String(c.to) === String(newPhase)
-      && ['qq#', 'ide', 'handoff', 'bypass'].some((k) => String(c.by || '').indexOf(k) === 0)
+      // ★ 2026-12-17-007：`policy`（预授权）走**精确匹配**，不入前缀组 —— 防 `policyXxx` 顺带放行
+      && (String(c.by) === 'policy'
+          || ['qq#', 'ide', 'handoff', 'bypass'].some((k) => String(c.by || '').indexOf(k) === 0))
       && (String(c.by) !== 'ide' || String(c.quote || '').length > 0);
     if (okConfirm) {
       audit('PHASE_ADVANCE_CONFIRMED', oldPhase + '->' + newPhase + ' by=' + c.by);

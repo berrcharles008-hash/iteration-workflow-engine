@@ -382,10 +382,15 @@ rollback_checks:
 | 字段 | 允许值 |
 |------|--------|
 | `phase_confirm.from` / `phase_confirm.to` | `"01"` ~ `"07"`（字符串，`to` = `from` + 1） |
-| `phase_confirm.by` | `qq#N`（QQ 确认门登记已消费）/ `ide`（本会话通过语）/ `handoff`（headless 继承 `{SHORT_NAME}_HANDOFF_OWNER`；该名为上一代硬编码旧名，全称见 `engine/governance/evolution-safety.md` 变更记录、实现见 `engine/gate/gate-check.mjs`）/ `bypass`（逃生口） |
+| `phase_confirm.by` | `qq#N` / `ide` / `handoff` / `bypass` / `policy`（逐值说明见表下） |
 | `phase_confirm.at` | ISO 时间戳（`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}` 包容式匹配，同 `phase_history` 口径） |
 | `phase_confirm.quote` | 自由文本（`by: "ide"` 时**必填** = 用户通过语**逐字原文**；其他取值可省） |
 
+- `by` 取值逐条：
+  - `qq#N` = QQ 确认门登记**已消费**；`ide` = 本会话用户通过语；`bypass` = 逃生口（走 BYPASS 审计）；
+  - `handoff` = headless 继承 `{SHORT_NAME}_HANDOFF_OWNER`（上一代硬编码旧名，全称见
+    `engine/governance/evolution-safety.md` 变更记录，实现见 `engine/gate/gate-check.mjs`）；
+  - `policy` = ★ 2026-12-17-007 预授权：须有 `run_policy` 块 + `--grant-ref ask#N`，**精确匹配**，见 §9.6-A。
 - 触发时机：`current_phase` 变更的**同一次写入**必须含 `phase_confirm`（执行条款见 `../gate/gate-protocol.md` §三-B「确认留痕」）；
 - **可选字段（观测期向后兼容）**：缺失不视为校验失败（同 `review_gate` legacy 先例）；`by:"ide"` 无 `quote` 视为**无效留痕**（07 回顾审计项）；
 - 观测期 `gate-check.mjs` 对 current_phase 变更**仅通知不拦截**（fail-open）；强制化（fail-closed）另行拍板（RESUME-3 批次 3 路线 I → G1）。
@@ -1057,10 +1062,10 @@ function write_state_yaml(iteration_id, new_content):
 | `append-steps --steps "id\|name\|status\|mandatory[\|reason];…"` | `phase_steps` 块末追加；第 5 段可选 = N/A 理由（写 `reason:`），与下方「N/A 须带 reason」对齐。★ **落盘前校验**（#110）：`id` 须存在于 `engine/flow/phase-steps.md` 的**当前阶段**表（允许 `<id>-NN` 运行时后缀与 `step-N.N` 漏斗子步骤）、`mandatory` 须与 `complexity-scoring.md` §二 一致（§二 未登记回落 phase-steps「强制」列），不符即 rc=2 并提示正确值/正确阶段 |
 | `step-na --id <id> --reason "…"` | 既有步骤置 `status=not_applicable` 并写入/覆盖 `reason:`（不可重 append 时的修复通道；缺 reason 即拒绝） |
 | `task-done [--id <id>]` | `tasks_completed+1` + 从 `tasks_pending` 移除 |
-| `phase-advance --to <NN> --confirm-by <qq#N\|ide\|handoff\|bypass> [--quote "…"] [--gate-result …]` | 旧阶段入 `phase_history` + `current_phase` 推进 + `phase_confirm`（**缺 confirm 参数 ⇒ 拒绝**；`by=ide` 时 `--quote` 必填） |
+| `phase-advance --to <NN> --confirm-by <qq#N\|ide\|handoff\|bypass\|policy> [--quote "…"] [--grant-ref ask#N] [--gate-result …]` | 旧阶段入 `phase_history` + `current_phase` 推进 + `phase_confirm`（**缺 confirm 参数 ⇒ 拒绝**；`by=ide` 时 `--quote` 必填；★ `by=policy` 走**精确匹配**并要求 `--grant-ref`，7 条校验见 §9.6-A） |
 | `blocker-add/rm` · `defect-add/close` | `blockers[]` / `defects[]` |
 | `patch --file <json>` | 顶层标量覆盖（**仅已存在键**；逃生口） |
-| `resume [--json]` | ★只读：返回下一步行动（§9.7） |
+| `resume [--json]` | ★只读：返回下一步行动（§9.7），含 `waterline` 上下文水位六字段 |
 | `rotate-team [--reason "…"]` | `in_progress` 步骤回落 `pending`（§9.7） |
 | `baseline-set [--phase NN]` / `artifact-check [--phase NN] [--require-baseline] [--json]` | M1 基线（后者 ★只读） |
 | `set-block --file <json>` | 块写入：入参恰一个顶层键（值为对象），整体替换该块；供 `self_evolve` 等块键使用（§4） |
@@ -1117,7 +1122,38 @@ events:
 | **不做事件溯源** | 状态字段仍是唯一真相源，**不由 events 重放推导** state（做重放等于重写状态机，明确不做） |
 | **历史 fail-open** | 旧 state 无 `events` 属正常态，不回溯补齐；消费方输出 `—` 而非 0 |
 
-事件最小集（`state-apply.py` 的 `EVENT_OF` 映射）：`session_summary` / `step_completed` / `step_skipped` / `step_reset` / `phase_finished` / `self_heal` / `task_completed` / `phase_advanced` / `blocker_added` / `blocker_removed` / `defect_opened` / `defect_closed` / `state_patched` / `steps_appended` / `workflow_team_rotated` / `engine_baseline_set` / `segment_complete` / `intervention_requested` / `intervention_resolved`。
+**§9.6-A `run_policy` —— P1 预授权（★ 2026-12-17-007 新增）**
+
+`state.yaml` 顶层块（经 `set-block --file` 写入，键不在黑名单内）：
+
+```yaml
+run_policy:
+  grant_ref: "ask#7"          # 必须是已登记的 QQ 确认凭据（^ask#\d+$）
+  scope_until_phase: "05"     # 预授权截止阶段（字符串 "01".."07"）
+  granted_at: "2026-12-17T20:00"
+  stop_on: ["gate_fail", "need_human_decision", "design_changed",
+            "dangerous_op", "self_heal_exhausted", "context_budget_yellow"]
+```
+
+`phase-advance --confirm-by policy --grant-ref ask#N` 的 7 条机械校验（任一不满足 ⇒ rc=2，不写盘）：
+
+| # | 校验 | 失败文案要点 |
+|:--:|:--|:--|
+| 1 | `--grant-ref` 必填且形如 `ask#N` | 缺参 / 格式非法 |
+| 2 | `run_policy` 存在且 `grant_ref` 相同 | 无授权 / 授权不匹配 |
+| 3 | 目标阶段 ≤ `scope_until_phase` | 超出预授权范围 |
+| 4 | 目标 `05` 时 `04/step-1-6-user-confirm` 必须 `completed` | 缺人工批准步骤 |
+| 5 | 答案文件 `allowed=true` | 授权未消费 / 无授权答复 |
+| 6 | 无 `open` 缺陷且 `defects[].design_changed` 全为 false | 命中 design_changed 硬停 |
+| 7 | `blockers` 为空 | 命中 blocker 硬停 |
+
+- `quote` 自动生成 `grant_ref=ask#N（预授权至 05）`，仍过 `verify_quote` 第 ③ 条（引用 `ask#N` 须 `allowed=true`）。
+- 第 5 条**不要求** `consumedAt`：`ask.js --wait` 不写该字段，缺失只记 `[NOTE]`。
+- `stop_on` 六条的执行主体：`gate_fail` / `need_human_decision` = driver；`design_changed` = 校验 6；
+  `dangerous_op` = hook DANGEROUS 段；`self_heal_exhausted` / `context_budget_yellow` = **声明式纪律**（无机械闸，07 审计）。
+- 校验面 = `validate-state.py` `[R10]`（格式）+ `state-apply.py` `verify_run_policy`（运行时）。
+
+**事件最小集（`state-apply.py` 的 `EVENT_OF` 映射）：`session_summary` / `step_completed` / `step_skipped` / `step_reset` / `phase_finished` / `self_heal` / `task_completed` / `phase_advanced` / `blocker_added` / `blocker_removed` / `defect_opened` / `defect_closed` / `state_patched` / `steps_appended` / `workflow_team_rotated` / `engine_baseline_set` / `segment_complete` / `intervention_requested` / `intervention_resolved`。
 
 用途：① 恢复时回答「上次为什么停、停过几次、谁批准」；② 运行健康度评分「控制流健康 / 错误恢复」两维的唯一低成本数据源（此前要跨 `write-claims.jsonl` + `gate-audit.log` + 106 个快照做 diff）。
 
@@ -1128,6 +1164,10 @@ python {IDE}/skills/iteration-workflow/scripts/state-apply.py resume [--json]
 ```
 
 - 返回：`iteration_status` / `current_phase` / **下一步行动**（`in_progress` → `pending`(mandatory) → `pending`(可选) → 待 `phase-advance` → 收尾）/ blockers / 最近 3 条 events
+- **`waterline`（★ 2026-12-17-007）**：`{rounds_ref:{p50,p90}|null, steps_done, steps_total, phases_done, tier, hint}`
+  —— `rounds_ref` 取 `runtime/metrics/iterations.csv` 列 `rounds` 的最近 10 个 >0 行（样本 <5 或缺失 ⇒ `null`）；
+  `steps_*` 只计**当前阶段**（按 `engine/flow/phase-steps.md` 映射过滤）；`tier ∈ {green,yellow,red}`，
+  判据见 `../context/context-discipline.md` §七。人类可读行：`WATER  <tier>  steps 12/16  phases 3  rounds_ref p50=41/p90=58`
 - **硬约束**：在 `mkdir` 锁之前返回 ⇒ 不建锁、不备份、不写 state 与 ACTIVE（可用 mtime 前后比对验证）
 - **扩展作用域（v2）**：`resume --assert` 默认 `fast`，仍满足上述只读约束；`--slow` 允许白名单构建命令写 `obj/` `bin/` 等产物，但不得写 state / ACTIVE / snapshots / events / `gate-audit.log`。定义见 `design/m1-resume-contract.md` §0。
 

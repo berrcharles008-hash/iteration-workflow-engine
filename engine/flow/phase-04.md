@@ -283,7 +283,7 @@ Start-Process powershell -WindowStyle Hidden -ArgumentList @(
 >      实测观察者成了被救对象，同批 4 次暂停 0 注入）。改由 **qqbot 服务内常驻 tick** 调用
 >      `auto-resume-waiter.mjs` 的 `once()`（配置 `autoResume.intervalSec`，默认 15s），
 >      判定 `INJECT` 时写信号 `{IDE}/temp/auto-resume-signal.json`。
->      ▶ **注入仍由成员执行**：建队时派一名 waiter（同 team、`subagent_name=iteration-workflow`、
+>      ▶ **注入仍由成员执行**：建队时派一名 waiter（同 team、`subagent_type=general-purpose`（不依赖专属 Agent 定义）、
 >      `mode=bypassPermissions`、`max_turns`≤8），其循环 = 跑
 >      `node tools/qqbot/auto-resume-waiter.mjs --wait-signal --timeout 300`（**一次调用阻塞覆盖 300s**，
 >      返回 JSON 后再跑下一条 ⇒ 8 步预算可覆盖约 40 分钟），拿到信号即

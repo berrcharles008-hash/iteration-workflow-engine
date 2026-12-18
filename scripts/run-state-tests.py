@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""state-apply 回归测试（PERF-1 · T1~T65 · ★ FIX-49 v2.4 更新）
+"""state-apply 回归测试（PERF-1 · T1~T69 · ★ FIX-49 v2.4 更新）
 
 用法（从项目根执行）:
   python {IDE}/skills/iteration-workflow/scripts/run-state-tests.py
@@ -372,7 +372,7 @@ def validate_rc():
 
 
 def main():
-    say('=== state-apply 回归测试（T1~T65 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
+    say('=== state-apply 回归测试（T1~T69 · ★ FIX-49 v2.4：canonical=本宿主侧 + 单写）===')
     if not APPLY.exists():
         say('找不到 state-apply.py')
         return 1
@@ -1758,6 +1758,98 @@ pack_inputs:
           and not (TESTROOT / '.codex' / 'docs').exists()
           and 'SEED-LOG' not in tgt_log)
     check('T60 union 载荷边界（日志/度量/快照/文档）', ok, 'rc={} log={}'.format(rc, bool(tgt_log)))
+
+    # ── T66~T69（2026-12-17-007 · P1 预授权 + P2 水位）────────────────────────
+    # T66 policy 正向（沙箱 04→05）；T67 缺参 / 不匹配；T68 四条硬停；T69 waterline 六字段。
+    POLICY_BLOCK = ('run_policy:\n'
+                    '  grant_ref: "ask#7"\n'
+                    '  scope_until_phase: "05"\n'
+                    '  granted_at: "2026-12-18T14:00"\n'
+                    '  stop_on: ["gate_fail", "need_human_decision", "design_changed",\n'
+                    '            "dangerous_op", "self_heal_exhausted", "context_budget_yellow"]\n')
+
+    def put_state(text):
+        for ide in (CANON_IDE, OTHER_IDE):
+            side_state(ide).write_text(text, encoding='utf-8', newline='')
+
+    # ★ 不用 seed_state(steps=...)：它的 `(?ms)^phase_steps:\n(?:  .*\n)+` 在 DOTALL 下会
+    #   一路吞到文件尾（blockers/defects/rollback_checks 全被删）⇒ 本组改用定点替换 SEED 原块。
+    SEED_STEPS = ('  - id: "step-A"\n    name: "A"\n    mandatory: true\n    status: "pending"\n'
+                  '  - id: "step-B"\n    name: "B"\n    mandatory: true\n    status: "completed"\n')
+
+    def policy_seed(steps=None):
+        st = [('step-1-6-user-confirm', 'completed')] if steps is None else steps
+        blk = ''.join('  - id: "%s"\n    name: "%s"\n    mandatory: true\n    status: "%s"\n'
+                      % (s, s, v) for s, v in st)
+        s = SEED.format(iid=IID).replace(SEED_STEPS, blk)
+        return s.rstrip('\n') + '\n' + POLICY_BLOCK
+
+    def grant_answer(ans_id, allowed=True):
+        d = TESTROOT / ('.' + CANON_IDE) / 'temp' / 'qq-answers'
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / (str(ans_id) + '.json')
+        p.write_text(json.dumps({'id': str(ans_id), 'allowed': allowed, 'answer': 'confirm'}),
+                     encoding='utf-8', newline='')
+        return p
+
+    setup(state=policy_seed())
+    grant_answer(7)
+    rc, out = run(['phase-advance', '--to', '05', '--confirm-by', 'policy', '--grant-ref', 'ask#7'])
+    body = read(canon_state())
+    ok = rc == 0 and 'by: "policy"' in body and 'current_phase: "05"' in body
+    check('T66 phase-advance by=policy 正向（04→05，凭 ask#7）', ok, 'rc={}'.format(rc))
+
+    setup(state=policy_seed())
+    grant_answer(7)
+    rc1, _ = run(['phase-advance', '--to', '05', '--confirm-by', 'policy'])
+    ph1 = 'current_phase: "04"' in read(canon_state())
+    rc2, _ = run(['phase-advance', '--to', '05', '--confirm-by', 'policy', '--grant-ref', 'ask#9'])
+    ph2 = 'current_phase: "04"' in read(canon_state())
+    check('T67 policy 缺 --grant-ref / grant_ref 不匹配 → rc=2 且不推进',
+          rc1 == 2 and rc2 == 2 and ph1 and ph2, 'rc1={} rc2={}'.format(rc1, rc2))
+
+    # T68-a 超 scope
+    setup(state=policy_seed().replace('scope_until_phase: "05"', 'scope_until_phase: "03"'))
+    grant_answer(7)
+    rc, _ = run(['phase-advance', '--to', '05', '--confirm-by', 'policy', '--grant-ref', 'ask#7'])
+    a_ok = rc == 2 and 'current_phase: "04"' in read(canon_state())
+    # T68-b design_changed=true（缺陷已 fixed 但方案已变）
+    DEF = ('defects:\n  - id: "D-1"\n    status: "fixed"\n    severity: "P1"\n'
+           '    root_cause_level: "L2"\n    design_changed: true\n')
+    setup(state=policy_seed().replace('defects: []', DEF))
+    grant_answer(7)
+    rc, _ = run(['phase-advance', '--to', '05', '--confirm-by', 'policy', '--grant-ref', 'ask#7'])
+    b_ok = rc == 2 and 'current_phase: "04"' in read(canon_state())
+    # T68-c blockers 非空
+    BLK = ('blockers:\n  - id: "B-1"\n    type: "other"\n    desc: "fixture"\n')
+    setup(state=policy_seed().replace('blockers: []', BLK))
+    grant_answer(7)
+    rc, _ = run(['phase-advance', '--to', '05', '--confirm-by', 'policy', '--grant-ref', 'ask#7'])
+    c_ok = rc == 2 and 'current_phase: "04"' in read(canon_state())
+    # T68-d 目标 05 但 step-1-6 未完成
+    setup(state=policy_seed(steps=[('step-1-5-review', 'completed')]))
+    grant_answer(7)
+    rc, _ = run(['phase-advance', '--to', '05', '--confirm-by', 'policy', '--grant-ref', 'ask#7'])
+    d_ok = rc == 2 and 'current_phase: "04"' in read(canon_state())
+    check('T68 policy 四条硬停（超 scope / design_changed / blockers / 缺 step-1-6）全拒',
+          a_ok and b_ok and c_ok and d_ok,
+          'scope={} design={} blocker={} step16={}'.format(a_ok, b_ok, c_ok, d_ok))
+
+    # T69 resume --json 含 waterline 六字段；沙箱无 iterations.csv ⇒ rounds_ref=null；只读
+    setup(state=policy_seed())
+    before = md5(canon_state())
+    rc, out = run(['resume', '--json'])
+    after = md5(canon_state())
+    try:
+        j = json.loads(out[out.index('{'):out.rindex('}') + 1])
+    except Exception:                                         # noqa: BLE001
+        j = {}
+    w = j.get('waterline') or {}
+    keys = ('rounds_ref', 'steps_done', 'steps_total', 'phases_done', 'tier', 'hint')
+    ok = (rc == 0 and all(k in w for k in keys) and w.get('rounds_ref') is None
+          and w.get('tier') in ('green', 'yellow', 'red') and before == after)
+    check('T69 resume --json 含 waterline 六字段（rounds_ref=null 兜底 + 只读）', ok,
+          'rc={} keys={} tier={} ro={}'.format(rc, sorted(w.keys()), w.get('tier'), before == after))
 
     # 清理夹具：不残留 .lock / owner.json / 临时目录
     shutil.rmtree(TESTROOT, ignore_errors=True)

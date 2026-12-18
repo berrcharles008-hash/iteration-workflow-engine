@@ -152,3 +152,39 @@
 - ★ `defer-ide` **不是**「用户已在 IDE 确认」，而是「本次无结论」。把它当确认 = 伪造用户意图（§5 三条机器校验兜底）。
 - ★ 工具侧口径（`tools/qqbot/` 存在时）：`wait-answer.ps1` / `ask.js --wait` 对 `allowed=false` 的答复输出 JSON 后 **exit 4**（0=授权 / 2=片满无答复 / 4=有答复但无授权）。不用 3 —— 该码已被 `request-confirm.js`（送达核验）占用。
 - ★ 与 `phase_confirm.by` 的边界：答案值 `defer-ide` ≠ 留痕值 `by:"ide"`，见 §5 命名撞车警告。
+
+---
+
+## 9. 预授权与 `policy` 留痕（★ 2026-12-17-007 P1）
+
+> 解决的问题：01→07 有 6 个人工确认点（01 F4）。用户可在某个确认点上**一次性授权到某阶段**，
+> 之后由 Agent 自行推进，命中硬停条件仍停。
+
+**登记（一次性）**
+
+1. 用户在 QQ 或 IDE 授权到某阶段（如「本迭代到 05 前不用再问」）；
+2. `state-apply.py set-block --file run-policy.json` 写入 `run_policy` 块：
+   `grant_ref`（= 该次答复的 `ask#N`）/ `scope_until_phase` / `granted_at` / `stop_on`（六条）。
+
+**推进**
+
+```bash
+python {IDE}/skills/iteration-workflow/scripts/state-apply.py phase-advance \
+  --to 05 --confirm-by policy --grant-ref ask#7
+```
+
+- 7 条机械校验见 `../state/state-protocol.md` §9.6-A；任一不满足 ⇒ rc=2 且**不写盘**。
+- `policy` 走**精确匹配**（不进 `startswith` 前缀组），`policyXxx` 仍被拒。
+- `quote` 自动生成 `grant_ref=ask#7（预授权至 05）`，仍过 `verify_quote`（引用 `ask#N` 须 `allowed=true`）。
+
+**与等待通道的关系**
+
+- `ask.js --wait`（当前首选）**不写** `consumedAt` ⇒ 第 5 条校验只判 `allowed=true`，`consumedAt` 缺失仅记 `[NOTE]`；
+  只有 `poll-answer.js --consume` 路径才写该字段，硬要它会拒死所有合法授权。
+- 授权**不消耗**等待语义：命中 `stop_on` 任一条时仍按 §3 回到等待（A/B/D）。
+
+**边界（不可越）**
+
+- `06-发布上线` 永远需要人工发话，不受 `scope_until_phase` 覆盖；
+- `scope_until_phase` 含 `05` 时，**目标 05 仍要求 `04/step-1-6-user-confirm` completed**（预授权不放宽任务清单批准）；
+- `design_changed=true` / 非空 `blockers` / `open` 缺陷 ⇒ 机械拒绝（不是"提醒"）。

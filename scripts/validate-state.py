@@ -272,6 +272,46 @@ def check_estimate(data):
     if "estimate_stage" in data and data["estimate_stage"] not in ("01", "03"):
         err("[R9] estimate_stage = %r 不在允许值 ['01', '03']" % data["estimate_stage"])
 
+POLICY_STOP_ON = ("gate_fail", "need_human_decision", "design_changed", "dangerous_op",
+                  "self_heal_exhausted", "context_budget_yellow")
+POLICY_PHASES = ("01", "02", "03", "04", "05", "06", "07")
+
+
+def check_run_policy(data):
+    """[R10] P1 预授权块（2026-12-17-007）：仅当出现 `run_policy` 时校验。
+
+    ① 须为映射且含 grant_ref / scope_until_phase / granted_at；
+    ② grant_ref 匹配 `^ask#\\d+$`；
+    ③ scope_until_phase ∈ "01".."07" 且为**字符串**；
+    ④ stop_on（可选）须为数组且元素 ⊆ 六项白名单。
+    缺失 = 历史 state 正常态（同 [R9] ④ 先例，32 个历史迭代零影响）。
+    """
+    pol = data.get("run_policy")
+    if pol is None:
+        return
+    if not isinstance(pol, dict):
+        err("[R10] run_policy 应为映射，实际 %r" % type(pol).__name__)
+        return
+    for k in ("grant_ref", "scope_until_phase", "granted_at"):
+        if k not in pol:
+            err("[R10] run_policy 缺必填键: %s" % k)
+    ref = pol.get("grant_ref")
+    if ref is not None and not (isinstance(ref, str) and re.fullmatch(r"ask#\d+", ref)):
+        err("[R10] run_policy.grant_ref = %r 应为字符串 'ask#N'" % (ref,))
+    scope = pol.get("scope_until_phase")
+    if scope is not None and scope not in POLICY_PHASES:
+        err("[R10] run_policy.scope_until_phase = %r 应为 '01'..'07' 字符串" % (scope,))
+    if "stop_on" in pol:
+        so = pol["stop_on"]
+        if not isinstance(so, list):
+            err("[R10] run_policy.stop_on 应为数组，实际 %r" % type(so).__name__)
+        else:
+            bad = [x for x in so if x not in POLICY_STOP_ON]
+            if bad:
+                err("[R10] run_policy.stop_on 含白名单外取值: %r（允许 %s）"
+                    % (bad, list(POLICY_STOP_ON)))
+
+
 def main():
     path_arg = sys.argv[1] if len(sys.argv) > 1 else None
     try:
@@ -298,6 +338,7 @@ def main():
     check_defects(data)
     check_reconcile(data)    # [R8] 开闸留痕对账（2026-10-02 E-1）
     check_estimate(data)     # [R9] 预估字段（2026-10-14 #67）
+    check_run_policy(data)   # [R10] 预授权块（2026-12-17-007）
     check_stories(data)
     check_phase_history(data)
 
@@ -309,7 +350,7 @@ def main():
     for n in notes:
         print("[NOTE] %s" % n)
     print("RESULT : %s (errs=%d warns=%d)" % ("PASS" if not errs else "FAIL", len(errs), len(warns)))
-    print("SCOPE  : 脚本覆盖 R1-R9；双向对账（05 报告 vs defects[].id）仍由 Agent 执行 —— exit 0 ≠ §3.3 全过")
+    print("SCOPE  : 脚本覆盖 R1-R10；双向对账（05 报告 vs defects[].id）仍由 Agent 执行 —— exit 0 ≠ §3.3 全过")
     sys.exit(0 if not errs else 1)
 
 if __name__ == "__main__":

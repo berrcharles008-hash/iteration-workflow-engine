@@ -75,3 +75,37 @@
 - **CTX-1**（Team 产物落盘 `temp/team-output/`）：解决"产物全文回传"的**结构性**浪费；本条（CTX-2）解决"Agent 主动读太多"的**行为**浪费。两者叠加预计长任务 token 下降 40%~60%。
 - **微核 / 门禁**：与本条无耦合，互不改变对方行为。
 - **回流**：本文件与 SKILL.md 摘要段同步回流源仓库（`D:\sj-skills\iteration-workflow-engine`）。
+
+---
+
+## 七、上下文水位（三档）
+
+> ★ 2026-12-17-007 P2。**读量由工具算，不靠 Agent 自估**：
+> `state-apply.py resume` 输出 `waterline` 六字段（`--json` 与人类可读两路）。
+
+| 字段 | 含义 |
+|:--|:--|
+| `rounds_ref` | 历史参考线：`runtime/metrics/iterations.csv` 列 `rounds` 中最近 10 个 >0 行的 p50/p90；样本 <5 或缺失 ⇒ `null` |
+| `steps_done` / `steps_total` | **当前阶段**的步骤计数（按 `engine/flow/phase-steps.md` 映射过滤，不是跨阶段累计） |
+| `phases_done` | `phase_history` 中 `completed` 的条数 |
+| `tier` | `green` / `yellow` / `red` |
+| `hint` | 一行建议（含「历史样本不足」提示） |
+
+**三档判据与动作**
+
+| tier | 判据 | 动作 |
+|:--:|:--|:--|
+| `green` | `phases_done ≤ 2` 且本阶段 `steps_ratio < 0.6` | 正常推进 |
+| `yellow` | `phases_done ≤ 4` 且本阶段 `steps_ratio < 0.85` | **先写接力卡再继续** |
+| `red` | 其余（`phases_done ≥ 5`，或 `steps_ratio ≥ 0.85`） | 停止新增读取，只做落盘与交接 |
+
+- `steps_ratio = steps_done / steps_total`（`steps_total=0` 按 0）。
+- 判据**只增不减**：`phases_done` 随阶段单调上升 ⇒ 进入 05/06/07 必为 `yellow`/`red`，这是有意的
+  （收口阶段优先落盘）。06/07 要继续执行由用户明确发话，不靠 `tier` 自动放行。
+- `rounds_ref` 只作参考线，`tier` 不依赖它（CSV 陈旧不会改变档位）。
+
+**接力卡（yellow 必写、red 唯一动作）**
+
+- 路径：`runtime/<迭代ID>.loop-checkpoint.md`（逐迭代一文件，不写全局名，防多迭代互相覆盖）。
+- 8 项固定字段：目标 / 当前位置 / 已完成 / 未完成 / 停因 / 关键裁定 / 下一步精确入口 / 验证命令。
+- 缺接力卡的 `red` 会话**不得**声明「可续跑」。

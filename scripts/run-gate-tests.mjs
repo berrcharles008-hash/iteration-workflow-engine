@@ -581,6 +581,30 @@ if (IDE_ARG === 'codex') {
         tool: 'replace_in_file', file: rtRel,
         toolInput: { old_str: 'iteration_status: "active"', new_str: 'iteration_status: "active"\n# touch' },
         expectExit: 0, expectBlock: false
+      },
+      { // S8e: 预授权 by=policy → 精确认（2026-12-17-007 P1）；审计必须记 CONFIRMED 而非 GUARD_MISS
+        id: 'S8e', name: '阶段推进(04→05)phase_confirm(by=policy) → 记 PHASE_ADVANCE_CONFIRMED',
+        phase: '04', active: true,
+        tool: 'write_to_file', file: rtRel,
+        toolInput: { content: 'iteration_status: "active"\ncurrent_phase: "05"\nphase_confirm:\n  from: "04"\n  to: "05"\n  by: "policy"\n  at: "2026-12-18T14:00:00"\n  quote: "grant_ref=ask#7（预授权至 05）"\n' },
+        expectExit: 0, expectBlock: false,
+        assert: (r, ctx) => {
+          const s = String(ctx.auditSince || '');
+          return { ok: s.includes('PHASE_ADVANCE_CONFIRMED') && s.includes('by=policy'),
+                   detail: 'audit CONFIRMED/by=policy=' + (s.includes('PHASE_ADVANCE_CONFIRMED') && s.includes('by=policy')) };
+        }
+      },
+      { // S8f: by=policy_draft（前缀近似）→ **不**认，仍是 GUARD_MISS（防 policyXxx 顺带放行）
+        id: 'S8f', name: '阶段推进(04→05)phase_confirm(by=policy_draft) → 仍落 PHASE_GUARD_MISS',
+        phase: '04', active: true,
+        tool: 'write_to_file', file: rtRel,
+        toolInput: { content: 'iteration_status: "active"\ncurrent_phase: "05"\nphase_confirm:\n  from: "04"\n  to: "05"\n  by: "policy_draft"\n  at: "2026-12-18T14:00:00"\n  quote: "grant_ref=ask#7（预授权至 05）"\n' },
+        expectExit: 0, expectBlock: false,
+        assert: (r, ctx) => {
+          const s = String(ctx.auditSince || '');
+          return { ok: s.includes('PHASE_GUARD_MISS') && s.includes('policy_draft'),
+                   detail: 'audit GUARD_MISS/policy_draft=' + (s.includes('PHASE_GUARD_MISS') && s.includes('policy_draft')) };
+        }
       }
     );
   }
