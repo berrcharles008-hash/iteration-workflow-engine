@@ -48,6 +48,8 @@ const fs = require('fs');
 const path = require('path');
 // ★ REQ-031：端口归属校验（别名 portGuard —— 本文件已有 `let port = ...` 表示端口号）
 const portGuard = require('./qqbot-port.js');
+// ★ REQ-035（2026-12-19）：拍板依据内容级前置校验（与服务端 registerRequest 二次校验同源）
+const basisCheck = require('./basis-check.js');
 
 const DIR = __dirname;
 // ★ FIX-40（2026-09-29）：登记时刻 + 同号残留清理。
@@ -345,6 +347,19 @@ if (RECOMMEND && !OPTIONS.some((o) => o.key === RECOMMEND)) {
   process.exit(1);
 }
 
+// ★ REQ-035（2026-12-19）：拍板依据粒度校验 —— 不通过即**不登记任何编号**（在 HTTP 之前）。
+//   指针式（§N）会照发到手机且点不开 ⇒ 盲签；过长会被服务端截断 ⇒ 提示改 --docPath。
+const KIND = a.kind || (OPTIONS.length ? 'decision' : 'ask');
+{
+  const bv = basisCheck.verifyBasis(a.basis, KIND, a.docPath);
+  if (!bv.ok) {
+    console.error('[ERR] 拍板依据不合格（' + bv.code + '）：' + bv.reason);
+    if (bv.hint) console.error('      → ' + bv.hint);
+    console.error('      本次未登记任何编号。');
+    process.exit(1);
+  }
+}
+
 // ★ REQ-031：端口归属校验（层1 同步 + 层2 异步）—— 包进 async IIFE 以支持 await
 (async () => {
   let portInfo;
@@ -370,7 +385,7 @@ if (RECOMMEND && !OPTIONS.some((o) => o.key === RECOMMEND)) {
 
   const body = JSON.stringify({
     prompt: a.prompt,
-    kind: a.kind || (OPTIONS.length ? 'decision' : 'ask'),   // ★ FIX-31：带选项默认 kind=decision（渲染「需你拍板」）
+    kind: KIND,                                              // ★ FIX-31：带选项默认 kind=decision（渲染「需你拍板」）
     timeoutMs: (a.timeoutSec > 0 ? a.timeoutSec : 1800) * 1000,
     handoff: !!a.handoff,
     handoffPrompt: a.handoffPrompt || '',

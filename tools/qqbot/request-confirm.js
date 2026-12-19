@@ -25,6 +25,8 @@ const path = require('path');
 const { URL } = require('url');
 // ★ REQ-031：端口归属校验（别名 portGuard —— 本文件已有 `const port = ...` 表示端口号）
 const portGuard = require('./qqbot-port.js');
+// ★ REQ-035（2026-12-19）：拍板依据内容级前置校验（与服务端 registerRequest 二次校验同源）
+const basisCheck = require('./basis-check.js');
 
 const LOG = path.join(__dirname, 'service.log');
 
@@ -70,6 +72,16 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
   }
   const isBypass = /tools[\\/]gate[\\/]open-bypass\.js/i.test(String(args.command || ''));
   const kind = (args.kind != null) ? String(args.kind) : (isBypass ? 'gate' : '');
+  // ★ REQ-035（2026-12-19）：拍板依据粒度校验 —— 不通过即不登记（在端口校验/HTTP 之前）。
+  {
+    const bv = basisCheck.verifyBasis(args.basis, kind, '');
+    if (!bv.ok) {
+      console.error('[ERR] 拍板依据不合格（' + bv.code + '）：' + bv.reason);
+      if (bv.hint) console.error('      → ' + bv.hint);
+      console.error('      本次未登记任何确认项。');
+      process.exit(1);
+    }
+  }
   // ★ REQ-031（2026-12-15）：端口归属校验 —— 取代原「配置缺失 ⇒ 静默回退 18765」。
   //   事故背景：0003 的确认卡被登记到 0010（18765）并由 0010 执行开闸，全程无告警。
   //   层1 = 配置必须存在（同步）；层2 = /health 自述 project.id 比对（异步，本脚本在 async IIFE 内）。

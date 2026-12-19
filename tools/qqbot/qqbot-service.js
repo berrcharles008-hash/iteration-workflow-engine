@@ -42,6 +42,8 @@ let STALL = null;   // 模块级（/health 读数用；启动流程内赋值）
 
 // ★ T2-1（2026-11-30）：通知台账（终态落盘）+ 日志轮转（service.log 超限自归档）
 const ledger = require('./notify-ledger.js');   // 契约：append(rec) / makeRef()
+// ★ REQ-035（2026-12-19）：拍板依据内容级二次校验（客户端可绕过 ⇒ 服务端不信任，单一判据同源）
+const basisCheck = require('./basis-check.js');
 let rotateIfNeeded = null;
 try { ({ rotateIfNeeded } = require('./log-archive.js')); } catch (e) {
   // 模块缺失 ⇒ 降级为不轮转（硬约束：不得让服务起不来）
@@ -1886,6 +1888,18 @@ function execEnv(id, kind, prompt) {
 let nextId = 1;
 function registerRequest(prompt, command, id, timeoutMs, kind, opts) {
   const o = opts || {};
+  // ★ REQ-035（2026-12-19）：拍板依据二次校验 —— `/request` 可被本机任意进程直连，客户端校验不可信任。
+  //   不合格 ⇒ 返回 -1（不占 #N），由 `/request` 转 HTTP 400；校验自身异常 ⇒ fail-open（只记日志）。
+  try {
+    const bv = basisCheck.verifyBasis(o.basis, kind, o.docPath);
+    if (!bv.ok) {
+      log('[BASIS REJECT] kind=' + String(kind || '') + ' code=' + bv.code + ' reason=' + bv.reason
+        + ' | basis=' + String(o.basis || '').replace(/\s+/g, ' ').slice(0, 120));
+      return -1;
+    }
+  } catch (e) {
+    log('[BASIS REJECT] 校验异常（fail-open）：' + String((e && e.message) || e));
+  }
   // ★ FIX-36：idle 邀请此前**完全绕过**静默/免打扰（notifyMuted() 只被 /notify 与 /status 调用，
   //   quietHours 只作用于合并队列）⇒ 命中即不登记、不发 QQ、不占 #N 号（放在 nextId++ 之前）。
   if ((kind || '') === 'idle') {
@@ -3631,6 +3645,15 @@ function startHttp() {
             + (data.session ? path.basename(data.session).slice(0, 8) : '(空)'));
         }
         const id = registerRequest(data.prompt, cmd, data.id, data.timeoutMs, data.kind, data);
+        // ★ REQ-035（2026-12-19）：拍板依据不合格 ⇒ 拒绝登记（HTTP 400，客户端拿到明确错误）。
+        if (id < 0) {
+          log('[REQUEST] 拍板依据不合格，拒绝登记（kind=' + String(data.kind || '') + '）');
+          logInbox({ result: 'request-blocked-basis', kind: String(data.kind || '') });
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: false, error: 'basis-rejected',
+            hint: '补具体 --basis（文件/参数/后果）或 --docPath 指向依据文档' }));
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ id, status: 'pending' }));
       });

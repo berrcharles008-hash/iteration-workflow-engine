@@ -1001,7 +1001,16 @@ node tools\qqbot\ask.js --prompt "03 技术方案是否通过？" --options "A=�
 ① 有现成相关文档 ⇒ `--docPath`；② 只有几句话 ⇒ `--basis`；③ 都没有但值得留痕 ⇒ 先在 `_adhoc/` 写一份再 `--docPath`；④ 都没有也不值得写 ⇒ 不附。
 **禁止**为了"消息好看"随手挂当前阶段文档。
 
-**验证**：`node --check` ×3 + 离线渲染四组合（仅 basis / 仅 docPath 非迭代类 / docPath 迭代类 / 都无）+ 服务重启后实发一条 `--basis` 登记冒烟。
+**硬口径（2026-12-19 · REQ-035 起强制校验）**：`--basis` 必须**可独立读懂** —— 手机端不点链接也能判断要拍什么。
+- 判据（`basis-check.js`）：① 空 ② <8 字 ③ 纯泛词（迭代/阶段/项目/布局/对齐…） ④ 纯指针（`§N` / 第 N 章） ⑤ >1200 字。
+- 不合格 ⇒ **exit 1 且不登记 `#N`**（ask.js / request-confirm.js 前置 + `registerRequest` 二次校验；直连 `/request` 返回 400）。
+- `kind=decision` 缺 `--basis` 且缺 `--docPath` ⇒ **拒发**；`gate` / `ask` 无依据仍允许（兼容），但给了不合格依据同样拒。
+- 改写示例：
+  - ❌ `01-需求记录 §6` → ✅ `ask.js:218 --basis 仅透传，服务端无校验`
+  - ❌ `布局对齐` → ✅ `drug_list.vue 第342行 dosage 列宽 120→90`
+  - 长文：落 `docs/iterations/_adhoc/<date>-<slug>.md` 后 `--docPath` 指向。
+
+**验证**：`node --check` ×4（含 `basis-check.js`）+ 离线判据五组（指针/泛词/过短/超长/合法）+ 离线渲染四组合（仅 basis / 仅 docPath 非迭代类 / docPath 迭代类 / 都无）+ 服务重启后实发一条 `--basis` 登记冒烟。
 
 ## IDE 自动推送兜底：会话历史 Watcher（已被合并服务取代，保留说明供参考）
 
