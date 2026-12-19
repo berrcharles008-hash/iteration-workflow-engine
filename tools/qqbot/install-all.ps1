@@ -34,6 +34,11 @@ param(
 
   [int]$HealthWaitSec = 60,
 
+  # T2 (REQ-037 / 2026-12-19-001): skip the "10/10 restart + basis smoke" step.
+  [switch]$SkipRestart,
+  # When set, ALSO restart + smoke the peer project root (default: never touch other instances).
+  [string]$PeerRoot = '',
+
   # P1 (D-6): -Force no longer means "take over the host". It only (a) overwrites this
   # project's hosts.json entry and (b) skips the carrier conflict probe. The old
   # singleton warning is obsolete: the host layer holds one entry per project.
@@ -85,6 +90,73 @@ function Ok([string]$m) { Say "  [OK]   $m" 'Green'; $script:OkCount++ }
 function Skip([string]$m) { Say "  [SKIP] $m" 'DarkGray'; $script:SkipCount++ }
 function Warn([string]$m) { Say "  [WARN] $m" 'Yellow' }
 function Manual([string]$m) { Say "  [TODO] $m" 'Yellow'; $script:ManualItems += $m }
+
+# T2 (REQ-037 / 2026-12-19-001): restart ONE project's service (scope = $QaDir) and then
+# assert GET /health -> 2xx and POST /request with a bad basis -> HTTP 400 {"error":"basis-rejected"}.
+# Why the per-project service scripts: stop-service.ps1 / start-service.ps1 derive the project
+# from $PSScriptRoot and match only <QaDir>\qqbot-service.js, so this can never stop a peer
+# instance (the host layer scripts default to ALL entries in hosts.json). Returns
+# 'ok' | 'skip' | 'fail' and never throws.
+function Invoke-QqbotRestartSmoke([string]$QaDir, [string]$ApiPort, [int]$WaitSec, [string]$Tag) {
+  $stopPs1 = Join-Path $QaDir 'stop-service.ps1'
+  $startPs1 = Join-Path $QaDir 'start-service.ps1'
+  if (-not (Test-Path -LiteralPath $stopPs1) -or -not (Test-Path -LiteralPath $startPs1)) {
+    Warn "$Tag service scripts missing under $QaDir"
+    return 'skip'
+  }
+  Say "  [$Tag] restart via stop-service.ps1 / start-service.ps1" 'Gray'
+  & $stopPs1 -Reason 'install-restart' | Out-Null
+  & $startPs1 | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    Warn "$Tag start-service.ps1 exit $LASTEXITCODE"
+    return 'fail'
+  }
+  $up = $false
+  $deadline = (Get-Date).AddSeconds($WaitSec)
+  Start-Sleep -Seconds 3
+  while ((Get-Date) -lt $deadline) {
+    try {
+      $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$ApiPort/health" -TimeoutSec 3
+      if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300) { $up = $true; break }
+    } catch { }
+    Start-Sleep -Seconds 3
+  }
+  if (-not $up) { Warn "$Tag /health not up within ${WaitSec}s"; return 'fail' }
+
+  # basis smoke: decision card + pointer-only basis must be rejected by the server side
+  # (HTTP 400 with error=basis-rejected; a bad-json 400 or a 403 key failure is NOT a pass).
+  $key = ''
+  $cfgPath = Join-Path $QaDir 'daemon.config.json'
+  if (Test-Path -LiteralPath $cfgPath) {
+    try {
+      $cfgObj = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($cfgObj.httpKey) { $key = [string]$cfgObj.httpKey }
+    } catch { }
+  }
+  $uri = "http://127.0.0.1:$ApiPort/request"
+  if ($key) { $uri = $uri + '?key=' + [System.Uri]::EscapeDataString($key) }
+  $sect = [string][char]0x00A7
+  $body = '{"kind":"decision","prompt":"install-smoke","basis":"' + $sect + '6"}'
+  $code = 0
+  $text = ''
+  try {
+    $r = Invoke-WebRequest -UseBasicParsing -Uri $uri -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 8
+    Warn "$Tag basis smoke unexpected HTTP $($r.StatusCode) (expect 400)"
+    return 'fail'
+  } catch {
+    $ex = $_.Exception
+    try { $code = [int]$ex.Response.StatusCode } catch { }
+    try {
+      $sr = New-Object System.IO.StreamReader($ex.Response.GetResponseStream())
+      $text = $sr.ReadToEnd()
+    } catch { }
+  }
+  if ($code -eq 400 -and $text -match 'basis-rejected') { return 'ok' }
+  if ($code -eq 400) { Warn "$Tag basis smoke got 400 but not basis-rejected: $text"; return 'fail' }
+  if ($code -eq 403) { Warn "$Tag basis smoke got 403 (httpKey mismatch)"; return 'fail' }
+  Warn "$Tag basis smoke failed: HTTP $code $text"
+  return 'fail'
+}
 
 # Rewrite the FIRST "valueKey": <old> that appears after the line holding "anchorKey".
 # Why line-based instead of ConvertFrom-Json -> ConvertTo-Json: a full round-trip
@@ -178,7 +250,7 @@ function Copy-Toolkit([string]$src, [string]$dst, [bool]$dry) {
 # Everything below this block is host-level (shortcut / scheduled task / port 18765) and
 # must stay out of an unattended skill install.
 if ($CopyOnly) {
-  Step '0/9 copy toolkit into the target project (copy-only mode)'
+  Step '0/10 copy toolkit into the target project (copy-only mode)'
   if ($bootstrap) {
     $r = Copy-Toolkit $selfDir $targetQq $DryRun.IsPresent
     $verb = if ($DryRun) { 'would copy' } else { 'copied' }
@@ -201,7 +273,7 @@ if ($CopyOnly) {
 }
 
 if ($bootstrap) {
-  Step '0/9 copy toolkit into the target project'
+  Step '0/10 copy toolkit into the target project'
   $r = Copy-Toolkit $selfDir $targetQq $DryRun.IsPresent
   $verb = if ($DryRun) { 'would copy' } else { 'copied' }
   Say ("  $verb {0} file(s); {1} instance/runtime file(s) excluded (config/creds/logs/runtime)" -f $r.copied, $r.skipped)
@@ -322,7 +394,7 @@ function Test-HostConflict([int]$port, [bool]$portOnly) {
 }
 
 # -- 1 preflight ----------------------------------------------------
-Step '1/9 preflight'
+Step '1/10 preflight'
 $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $nodeExe) {
   foreach ($c in @('C:\nvm4w\nodejs\node.exe', (Join-Path $env:LOCALAPPDATA 'nvm4w\nodejs\node.exe'))) {
@@ -342,7 +414,7 @@ Ok 'toolkit files present'
 # P1 (2026-11-17, D-6): carriers are no longer per-project singletons -- the host layer
 # owns them and hosts.json holds one entry per project. So a conflicting carrier is a
 # WARN, not an abort; only the PORT stays a hard gate (checked at launch, exit 4).
-Step '2/9 carrier conflict check (informational) / port'
+Step '2/10 carrier conflict check (informational) / port'
 $prePort = if ($Port -gt 0) { $Port } else { Get-QqbotListenPort $targetQq }
 if ($Force) {
   Skip 'carrier conflict check skipped (-Force): manifest entry will be overwritten'
@@ -355,7 +427,7 @@ if ($Force) {
 }
 
 # -- 3 ws dependency ------------------------------------------------
-Step '3/9 node dependency: ws'
+Step '3/10 node dependency: ws'
 if ($NoDeps) {
   Skip 'skipped (-NoDeps)'
 } else {
@@ -389,7 +461,7 @@ if ($NoDeps) {
 }
 
 # -- 3 credentials --------------------------------------------------
-Step '4/9 credentials (qqbot.creds.json)'
+Step '4/10 credentials (qqbot.creds.json)'
 $credsPath = Join-Path $targetQq 'qqbot.creds.json'
 $credMissing = $false
 $haveCreds = $false
@@ -435,7 +507,7 @@ if ($CredsSource) {
 }
 
 # -- 4 daemon.config.json -------------------------------------------
-Step '5/9 instance config (daemon.config.json)'
+Step '5/10 instance config (daemon.config.json)'
 $cfgPath = Join-Path $targetQq 'daemon.config.json'
 $cfgExisted = Test-Path -LiteralPath $cfgPath
 if (-not $cfgExisted) {
@@ -510,7 +582,7 @@ if ($cfgExisted -and -not $ResetConfig) {
 
 # -- 5b re-check: the effective port may differ from the pre-check one --
 if ($effPort -ne $prePort) {
-  Step '5b/9 port re-check after config'
+  Step '5b/10 port re-check after config'
   $c2 = Test-HostConflict -port $effPort -portOnly $true
   if ($c2 -and -not $Force) {
     Say ''
@@ -521,7 +593,7 @@ if ($effPort -ne $prePort) {
 }
 
 # -- 6 Stop hook in .codebuddy/settings.json -----------------------
-Step '6/9 .codebuddy/settings.json Stop hook (done notification)'
+Step '6/10 .codebuddy/settings.json Stop hook (done notification)'
 $settingsPath = Join-Path $proj '.codebuddy\settings.json'
 $hookCmd = 'node tools/qqbot/notify.qqbot.js --kind done --fallback'
 if ($NoHook) {
@@ -573,7 +645,7 @@ if ($NoHook) {
 }
 
 # -- 6 manifest notifications.adapter ------------------------------
-Step '7/9 project.manifest.yaml notifications.adapter'
+Step '7/10 project.manifest.yaml notifications.adapter'
 $mp = Join-Path $proj '.codebuddy\skills\iteration-workflow\project\project.manifest.yaml'
 if ($NoManifest) {
   Skip 'skipped (-NoManifest)'
@@ -619,7 +691,7 @@ if ($NoManifest) {
 # project used to silently hijack the first one's logon autostart. The host layer now owns
 # exactly one carrier set and reads hosts.json; this script only registers the project in
 # that manifest and tells the user to run start-all.ps1.
-Step '8/9 autostart / host manifest entry'
+Step '8/10 autostart / host manifest entry'
 if ($credMissing) {
   Skip 'deferred: no credentials yet -> autostart or a manifest entry would just fail at every logon'
   Manual 'complete step 3 (qqbot-setup.js), then re-run this script'
@@ -699,7 +771,7 @@ if ($credMissing) {
 }
 
 # -- 8 health check ------------------------------------------------
-Step '9/9 health check (GET /health)'
+Step '9/10 health check (GET /health)'
 if ($DryRun) {
   Say "  [dry] would poll http://127.0.0.1:$effPort/health for ${HealthWaitSec}s"
 } elseif ($credMissing -or $NoStart -or $NoService -or (-not $LegacyAutostart)) {
@@ -721,6 +793,35 @@ if ($DryRun) {
     Say '       first start may spend 1-2 min scanning logs/index -> recheck manually:' -ForegroundColor Yellow
     Say "       curl http://127.0.0.1:$effPort/health   (log: $targetQq\service.log)" -ForegroundColor Yellow
     Manual "verify /health on port $effPort"
+  }
+}
+
+# -- 10 restart + basis smoke (REQ-037 / 2026-12-19-001) -----------
+Step '10/10 restart + basis smoke'
+if ($SkipRestart) {
+  Skip 'skipped (-SkipRestart)'
+} elseif ($DryRun) {
+  Say "  [dry] would restart $targetQq then assert /health 2xx + POST /request 400 basis-rejected"
+  if ($PeerRoot) { Say "  [dry] would ALSO restart + smoke peer: $PeerRoot" }
+} else {
+  $rs = Invoke-QqbotRestartSmoke $targetQq $effPort $HealthWaitSec 'this'
+  if ($rs -eq 'ok') { Ok "restart + basis smoke ok on port $effPort (this instance)" }
+  elseif ($rs -eq 'skip') { Skip 'restart + basis smoke skipped (service scripts not found)' }
+  else { Manual "restart + basis smoke failed on port $effPort (this instance)" }
+  if ($PeerRoot) {
+    $peerQa = Join-Path $PeerRoot 'tools\qqbot'
+    $peerPort = $effPort
+    $peerCfg = Join-Path $peerQa 'daemon.config.json'
+    if (Test-Path -LiteralPath $peerCfg) {
+      try {
+        $po = Get-Content -LiteralPath $peerCfg -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($po.listenPort) { $peerPort = [int]$po.listenPort }
+      } catch { }
+    }
+    $prs = Invoke-QqbotRestartSmoke $peerQa $peerPort $HealthWaitSec 'peer'
+    if ($prs -eq 'ok') { Ok "restart + basis smoke ok on port $peerPort (peer)" }
+    elseif ($prs -eq 'skip') { Skip 'peer restart + basis smoke skipped (service scripts not found)' }
+    else { Manual "restart + basis smoke failed on port $peerPort (peer)" }
   }
 }
 

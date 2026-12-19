@@ -93,7 +93,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\codebuddy-qq
 | `host/install-host.ps1` | 宿主层：部署脚本 + 写清单 + 注册 `CodeBuddyQQHost` 三载体 + 基线；`-RetireLegacy` 逐名删旧载体（0/1/2） |
 | `host/rollback-host.ps1` | 宿主层回滚：删宿主载体 → 复用既有 installer 重建旧载体 → 验基线/health（0/1） |
 | `host/hosts.example.json` | 宿主清单样例（每项目一条） |
-| `install-all.ps1` | **★ 新项目一键安装**（9 步幂等：复制 / 载体冲突探测 / ws / 凭据 / 配置 / hook / manifest / **写宿主清单** / health；`-DryRun` 可预演） |
+| `install-all.ps1` | **★ 新项目一键安装**（10 步幂等：复制 / 载体冲突探测 / ws / 凭据 / 配置 / hook / manifest / **写宿主清单** / health / **重启 + basis 冒烟**；`-DryRun` 可预演；`-SkipRestart` 跳过第 10 步；`-PeerRoot <路径>` 附加重启并冒烟 peer 实例） |
 | `qqbot-setup.js` | 凭据初始化向导（AppID/Secret + 手机发消息取 openid，**此步必须人工**） |
 | `qqbot-listen-once.js` | 仅监听获取 openid（底层） |
 | `notify.qqbot.ps1` | 发送通知（底层，PowerShell 版） |
@@ -113,6 +113,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\codebuddy-qq
 | `qqbot-daemon.js` | 常驻确认 daemon（方案 C/B）：WebSocket 监听 + 本地 HTTP 注册口（方案 B） |
 | `request-confirm.js` | 向 daemon 注册一条待确认项（方案 B 的 genie/进程侧调用） |
 | `daemon.config.json` | daemon 配置（关键词/回复/command/dryRun/listenPort/httpKey/requestTimeoutMs） |
+| `test-basis-check.js` | 依据校验可重复自测（14 条，REQ-037）：`node tools/qqbot/test-basis-check.js`；失败 exit 1 全过 0（判据源=`basis-check.js`） |
 | `inbox.jsonl` | 运行时生成的审计日志（每条消息 + taskId） |
 | `package.json` | 依赖声明（ws） |
 

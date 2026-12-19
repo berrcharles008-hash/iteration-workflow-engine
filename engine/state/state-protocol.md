@@ -513,6 +513,17 @@ phase_steps 扫描结果：
 >
 > **读取规则**：Step B 恢复状态时，若存在 `last_session_summary`，必须在恢复摘要中展示（如上格式）。
 
+### 4.4 快照目录（runtime/snapshots/）
+
+运行态备份统一落 `runtime/snapshots/`，**不在 `runtime/` 根**：
+
+| 快照类型 | 落点 | 产生方 |
+|:--|:--|:--|
+| state 写入前备份 | `runtime/snapshots/state-apply-<ts>-<迭代ID>.state.yaml.bak` | `state-apply.py` 每次成功写入前 |
+| 引擎漂移快照 | `runtime/snapshots/<迭代ID>/engine-drift/` | `state-apply.py freeze-check --save` |
+
+> 审计/复核问「有没有备份」时按上表两处找；`runtime/` 根下不会出现 `.state.yaml.bak`。
+
 ---
 
 ## 五、状态文件生命周期
@@ -1093,7 +1104,7 @@ function write_state_yaml(iteration_id, new_content):
 > 并带 `reason`（兼容 `skip_reason`）；`mandatory` 仍为 true。该校验不写 state/ACTIVE，**不新增写命令**。
 > 回归：`python scripts/run-mandatory-tests.py`（隔离夹具，不触碰真实 state）。
 
-**单次调用内部保证**（与 §9.1~9.4 等价）：加锁（mkdir + TTL 60s）→ 读 canonical → **幂等检查** → 文本级改字段 → `version+1` / `last_updated` → 变更前重读比对（乐观锁）→ 备份 `runtime/snapshots/` → **双副本写** → 两侧 ACTIVE Line2（含 `UPDATED`）→ **单源校验**（同进程执行 `scripts/validate-state.py`；失败 ⇒ state + ACTIVE **双侧回滚**）→ 自留痕 → 释放锁。
+**单次调用内部保证**（与 §9.1~9.4 等价）：加锁（mkdir + TTL 60s）→ 读 canonical → **幂等检查** → 文本级改字段 → `version+1` / `last_updated` → 变更前重读比对（乐观锁）→ 备份 `runtime/snapshots/`（落 `runtime/snapshots/`，见 §4.4）→ **双副本写** → 两侧 ACTIVE Line2（含 `UPDATED`）→ **单源校验**（同进程执行 `scripts/validate-state.py`；失败 ⇒ state + ACTIVE **双侧回滚**）→ 自留痕 → 释放锁。
 环境变量：`STATE_FORCE_WRITE=1`（逃生口，跳过锁与版本比对）、`STATE_APPLY_ROOT`（演练/隔离根）、`STATE_APPLY_SESSION`（留痕 session）。
 
 **审计等价性（★ 评审硬要求）**：命令通道不经文件工具 ⇒ 文件通道的相位守卫 / S8 留痕告警**不触发**，由脚本自留痕**等价替代**：① `gate-audit.log` 记 `STATE_APPLY` tag（cmd / iter / version 变迁）；② `write-claims.jsonl` 追加同构条目；③ `phase-advance` 强制 `phase_confirm` 参数（等价 S8）。
